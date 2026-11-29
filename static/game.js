@@ -665,6 +665,21 @@ socket.on('bot_replaced_by_human', (data) => {
 const canvas = document.getElementById('gui_screen');
 const ctx = canvas.getContext('2d');
 
+const IS_MOBILE_PERF = (typeof window !== 'undefined') && (
+    (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
+    (navigator.maxTouchPoints > 0) ||
+    (window.innerWidth <= 900)
+);
+
+function setCanvasGlow(c, blur, color) {
+    if (IS_MOBILE_PERF || !blur) {
+        c.shadowBlur = 0;
+        return;
+    }
+    c.shadowBlur = blur;
+    if (color !== undefined) c.shadowColor = color;
+}
+
 function drawTrigCurve(context, options) {
     const { centerX, centerY, width, start, end, samples, fn, scale, direction, ySign } = options;
     context.beginPath();
@@ -832,91 +847,102 @@ function drawCombatPopups() {
     ctx.restore();
 }
 
-function drawArenaBackdrop() {
-    const W = canvas.width;
-    const H = canvas.height;
+let _cachedArenaBackdrop = null;
+let _cachedArenaBackdropW = 0;
+let _cachedArenaBackdropH = 0;
+
+function renderArenaBackdropTo(bctx, W, H) {
     const floorY = 595;
 
     // 1. Forged Night Dojo Sky Gradient
-    const skyGrad = ctx.createLinearGradient(0, 0, 0, floorY);
+    const skyGrad = bctx.createLinearGradient(0, 0, 0, floorY);
     skyGrad.addColorStop(0, '#090a0d');
     skyGrad.addColorStop(0.65, '#111116');
     skyGrad.addColorStop(1, '#191418');
-    ctx.fillStyle = skyGrad;
-    ctx.fillRect(0, 0, W, floorY);
+    bctx.fillStyle = skyGrad;
+    bctx.fillRect(0, 0, W, floorY);
 
     // 2. Distant Torii / Dojo Timber Pillars & Warm Lantern Haze
-    ctx.save();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.022)';
-    // Left & Right Dojo Support Pillars
-    ctx.fillRect(88, 120, 16, floorY - 120);
-    ctx.fillRect(W - 104, 120, 16, floorY - 120);
-    // Top Dojo Crossbeam
-    ctx.fillRect(56, 138, W - 112, 12);
-    ctx.fillRect(72, 162, W - 144, 6);
+    bctx.save();
+    bctx.fillStyle = 'rgba(255, 255, 255, 0.022)';
+    bctx.fillRect(88, 120, 16, floorY - 120);
+    bctx.fillRect(W - 104, 120, 16, floorY - 120);
+    bctx.fillRect(56, 138, W - 112, 12);
+    bctx.fillRect(72, 162, W - 144, 6);
 
-    // Warm Amber Lantern Glows on Dojo Pillars
     [130, W - 130].forEach(lx => {
-        const lanGrad = ctx.createRadialGradient(lx, 210, 4, lx, 210, 95);
+        const lanGrad = bctx.createRadialGradient(lx, 210, 4, lx, 210, 95);
         lanGrad.addColorStop(0, 'rgba(245, 158, 11, 0.14)');
         lanGrad.addColorStop(1, 'transparent');
-        ctx.fillStyle = lanGrad;
-        ctx.beginPath();
-        ctx.arc(lx, 210, 95, 0, Math.PI * 2);
-        ctx.fill();
+        bctx.fillStyle = lanGrad;
+        bctx.beginPath();
+        bctx.arc(lx, 210, 95, 0, Math.PI * 2);
+        bctx.fill();
 
-        ctx.fillStyle = 'rgba(251, 191, 36, 0.25)';
-        ctx.fillRect(lx - 5, 202, 10, 16);
+        bctx.fillStyle = 'rgba(251, 191, 36, 0.25)';
+        bctx.fillRect(lx - 5, 202, 10, 16);
     });
 
-    // Subtle Arena Perspective Grid Lines
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.028)';
-    ctx.lineWidth = 1;
+    bctx.strokeStyle = 'rgba(255, 255, 255, 0.028)';
+    bctx.lineWidth = 1;
     for (let gx = 100; gx < W; gx += 100) {
-        ctx.beginPath();
-        ctx.moveTo(gx, 168);
-        ctx.lineTo(gx, floorY);
-        ctx.stroke();
+        bctx.beginPath();
+        bctx.moveTo(gx, 168);
+        bctx.lineTo(gx, floorY);
+        bctx.stroke();
     }
     for (let gy = 260; gy < floorY; gy += 95) {
-        ctx.beginPath();
-        ctx.moveTo(0, gy);
-        ctx.lineTo(W, gy);
-        ctx.stroke();
+        bctx.beginPath();
+        bctx.moveTo(0, gy);
+        bctx.lineTo(W, gy);
+        bctx.stroke();
     }
 
-    // Center Arena Crest Ring
-    ctx.strokeStyle = 'rgba(244, 63, 94, 0.08)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(W / 2, floorY - 115, 72, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
+    bctx.strokeStyle = 'rgba(244, 63, 94, 0.08)';
+    bctx.lineWidth = 2;
+    bctx.beginPath();
+    bctx.arc(W / 2, floorY - 115, 72, 0, Math.PI * 2);
+    bctx.stroke();
+    bctx.restore();
 
     // 3. Stone / Steel Dojo Floor & Tactile 100px Distance Marks
-    ctx.fillStyle = '#18161a';
-    ctx.fillRect(0, floorY, W, H - floorY);
+    bctx.fillStyle = '#18161a';
+    bctx.fillRect(0, floorY, W, H - floorY);
 
-    ctx.strokeStyle = '#e11d48';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(0, floorY);
-    ctx.lineTo(W, floorY);
-    ctx.stroke();
+    bctx.strokeStyle = '#e11d48';
+    bctx.lineWidth = 3;
+    bctx.beginPath();
+    bctx.moveTo(0, floorY);
+    bctx.lineTo(W, floorY);
+    bctx.stroke();
 
-    // Distance ruler ticks every 100px for Python coders
-    ctx.save();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.45)';
-    ctx.font = '600 9px Consolas, monospace';
-    ctx.textAlign = 'center';
+    bctx.save();
+    bctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+    bctx.fillStyle = 'rgba(148, 163, 184, 0.45)';
+    bctx.font = '600 9px Consolas, monospace';
+    bctx.textAlign = 'center';
     for (let dx = 100; dx < W; dx += 100) {
-        ctx.beginPath();
-        ctx.moveTo(dx, floorY - 4);
-        ctx.lineTo(dx, floorY + 3);
-        ctx.stroke();
+        bctx.beginPath();
+        bctx.moveTo(dx, floorY - 4);
+        bctx.lineTo(dx, floorY + 3);
+        bctx.stroke();
     }
-    ctx.restore();
+    bctx.restore();
+}
+
+function drawArenaBackdrop() {
+    const W = canvas.width;
+    const H = canvas.height;
+    if (!_cachedArenaBackdrop || _cachedArenaBackdropW !== W || _cachedArenaBackdropH !== H) {
+        const off = document.createElement('canvas');
+        off.width = W;
+        off.height = H;
+        renderArenaBackdropTo(off.getContext('2d'), W, H);
+        _cachedArenaBackdrop = off;
+        _cachedArenaBackdropW = W;
+        _cachedArenaBackdropH = H;
+    }
+    ctx.drawImage(_cachedArenaBackdrop, 0, 0);
 }
 
 // --- DYNAMIC COMBAT SPARK SYSTEM ---
@@ -956,8 +982,7 @@ function draw_combat_sparks() {
         ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2);
         ctx.fillStyle = s.color;
         ctx.globalAlpha = Math.max(0, Math.min(1, s.alpha));
-        ctx.shadowColor = s.color;
-        ctx.shadowBlur = 8;
+        setCanvasGlow(ctx, 8, s.color);
         ctx.fill();
     }
     ctx.restore();
@@ -995,18 +1020,15 @@ function draw_sword_trails() {
             if (ptB.isHeavy) {
                 strokeColor = `rgba(255, 69, 0, ${avgAlpha * 0.95})`;
                 fillColor = `rgba(249, 115, 22, ${avgAlpha * 0.38})`;
-                ctx.shadowColor = "#ff4500";
-                ctx.shadowBlur = 18;
+                setCanvasGlow(ctx, 18, "#ff4500");
             } else if (ptB.isSwing) {
                 strokeColor = `rgba(0, 240, 255, ${avgAlpha * 0.95})`;
                 fillColor = `rgba(56, 189, 248, ${avgAlpha * 0.32})`;
-                ctx.shadowColor = "#00f0ff";
-                ctx.shadowBlur = 14;
+                setCanvasGlow(ctx, 14, "#00f0ff");
             } else {
                 strokeColor = `rgba(255, 255, 255, ${avgAlpha * 0.90})`;
                 fillColor = `rgba(226, 232, 240, ${avgAlpha * 0.28})`;
-                ctx.shadowColor = ptB.color || "rgba(255, 255, 255, 0.8)";
-                ctx.shadowBlur = 12;
+                setCanvasGlow(ctx, 12, ptB.color || "rgba(255, 255, 255, 0.8)");
             }
 
             // 1. Shaded motion blur fan ribbon between hand and blade tip
@@ -1414,8 +1436,7 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
         if (player.has_dome) {
             ctx.save();
             ctx.strokeStyle = "#ffd700";
-            ctx.shadowColor = "#ffd700";
-            ctx.shadowBlur = 18;
+            setCanvasGlow(ctx, 18, "#ffd700");
             ctx.lineWidth = 4;
             const domePower = player.dome_power || 1;
             drawTrigCurve(ctx, {
@@ -1431,8 +1452,7 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
         if (player.has_barrier) {
             ctx.save();
             ctx.strokeStyle = "#00f0ff";
-            ctx.shadowColor = "#00f0ff";
-            ctx.shadowBlur = 16;
+            setCanvasGlow(ctx, 16, "#00f0ff");
             ctx.lineWidth = 4;
             const barrierPower = player.barrier_power || 1;
             drawTrigCurve(ctx, {
@@ -1470,8 +1490,7 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
             ctx.fillStyle = "rgba(15, 23, 42, 0.90)";
             ctx.strokeStyle = p1Theme.color;
             ctx.lineWidth = 1.4;
-            ctx.shadowColor = p1Theme.color;
-            ctx.shadowBlur = 8;
+            setCanvasGlow(ctx, 8, p1Theme.color);
             
             if (ctx.roundRect) {
                 ctx.beginPath();
@@ -1694,18 +1713,15 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
             if (isHeavy) {
                 bladeStroke = "#ff4500";
                 bladeFill = "#f97316";
-                ctx.shadowColor = "#ff4500";
-                ctx.shadowBlur = 16;
+                setCanvasGlow(ctx, 16, "#ff4500");
             } else if (isSwing) {
                 bladeStroke = "#00f0ff";
                 bladeFill = "#38bdf8";
-                ctx.shadowColor = "#00f0ff";
-                ctx.shadowBlur = 14;
+                setCanvasGlow(ctx, 14, "#00f0ff");
             } else {
                 bladeStroke = "#ffffff";
                 bladeFill = "#e2e8f0";
-                ctx.shadowColor = "rgba(255, 255, 255, 0.6)";
-                ctx.shadowBlur = 6;
+                setCanvasGlow(ctx, 6, "rgba(255, 255, 255, 0.6)");
             }
 
             // Outer sharp blade polygon
@@ -1751,8 +1767,7 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
         if (isBlocking) {
             ctx.save();
             ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
-            ctx.shadowColor = "#38bdf8";
-            ctx.shadowBlur = 18;
+            setCanvasGlow(ctx, 18, "#38bdf8");
             ctx.lineWidth = 3.5;
             ctx.beginPath();
             ctx.moveTo(forward + (3 * dir), -halfH - 5);
@@ -1776,15 +1791,14 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
         // Glowing rim border: vibrant gold when normal, electric cyan when actively blocking
         ctx.strokeStyle = isBlocking ? "#38bdf8" : "#f59e0b";
         ctx.lineWidth = 2.4;
-        ctx.shadowColor = isBlocking ? "#38bdf8" : "rgba(245, 158, 11, 0.65)";
-        ctx.shadowBlur = isBlocking ? 12 : 5;
+        setCanvasGlow(ctx, isBlocking ? 12 : 5, isBlocking ? "#38bdf8" : "rgba(245, 158, 11, 0.65)");
         ctx.stroke();
 
         // 3. Center Boss / Grip Stud
         ctx.beginPath();
         ctx.arc(forward * 0.3, 0, 3, 0, Math.PI * 2);
         ctx.fillStyle = isBlocking ? "#38bdf8" : "#fbbf24";
-        ctx.shadowBlur = isBlocking ? 8 : 4;
+        setCanvasGlow(ctx, isBlocking ? 8 : 4);
         ctx.fill();
 
         // 4. Subtle metallic rim studs at top and bottom
@@ -1866,8 +1880,7 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
     function draw_heart(ctx, hx, hy, size) {
         ctx.save();
         ctx.fillStyle = "#ef4444";
-        ctx.shadowColor = "rgba(239, 68, 68, 0.7)";
-        ctx.shadowBlur = 8;
+        setCanvasGlow(ctx, 8, "rgba(239, 68, 68, 0.7)");
         ctx.beginPath();
         const topY = hy - size * 0.35;
         ctx.moveTo(hx, topY + size * 0.3);
@@ -1946,8 +1959,7 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
         ctx.fillStyle = badgeBg;
         ctx.strokeStyle = borderColor;
         ctx.lineWidth = lineWidth;
-        ctx.shadowColor = shadowColor;
-        ctx.shadowBlur = shadowBlur;
+        setCanvasGlow(ctx, shadowBlur, shadowColor);
         
         if (ctx.roundRect) {
             ctx.beginPath();
@@ -2078,8 +2090,7 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
                 ctx.fill();
 
                 // Flying Glowing Blade
-                ctx.shadowColor = "#00f0ff";
-                ctx.shadowBlur = 14;
+                setCanvasGlow(ctx, 14, "#00f0ff");
                 ctx.fillStyle = "#f8fafc";
                 ctx.strokeStyle = "#00f0ff";
                 ctx.lineWidth = 1.2;
@@ -2098,8 +2109,7 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
                 ctx.save();
                 ctx.strokeStyle = "#00ffff";
                 ctx.fillStyle = "#00ffff";
-                ctx.shadowColor = "#00ffff";
-                ctx.shadowBlur = 18;
+                setCanvasGlow(ctx, 18, "#00ffff");
                 ctx.lineWidth = 5;
                 const duration = 120;
                 const amplitude = 55 * (0.3 + 0.07 * spellPower);
@@ -2121,8 +2131,7 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
             } else if (spell.type === 'cos_wave') {
                 ctx.save();
                 ctx.strokeStyle = "#ffd700";
-                ctx.shadowColor = "#ffd700";
-                ctx.shadowBlur = 20;
+                setCanvasGlow(ctx, 20, "#ffd700");
                 ctx.lineWidth = 5;
                 const duration = 120;
                 const amplitude = 55 * (0.3 + 0.07 * spellPower);
@@ -2149,8 +2158,7 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
                 const progress = rise * fade;
                 ctx.globalAlpha = fade;
                 ctx.strokeStyle = "#e040fb";
-                ctx.shadowColor = "#e040fb";
-                ctx.shadowBlur = 24;
+                setCanvasGlow(ctx, 24, "#e040fb");
                 ctx.lineWidth = 6;
                 drawTrigCurve(ctx, {
                     centerX: sx, centerY: 555 - (35 * rise), width: 130,
@@ -2163,8 +2171,7 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
             } else if (spell.type === 'cot_wall') {
                 ctx.save();
                 ctx.strokeStyle = "#ff3d00";
-                ctx.shadowColor = "#ff3d00";
-                ctx.shadowBlur = 16;
+                setCanvasGlow(ctx, 16, "#ff3d00");
                 ctx.lineWidth = 5;
                 drawTrigCurve(ctx, {
                     centerX: sx, centerY: 520, width: 60,
@@ -2625,7 +2632,42 @@ socket.on('game_restarted', () => {
     }
 });
 
-socket.on('update_game_gui', draw_on_camvas);
+let _pendingGuiFrame = null;
+let _pendingGuiEvents = [];
+let _guiRafId = 0;
+
+function onUpdateGameGui(data) {
+    if (!data || !data.player1 || !data.player2) return;
+    if (Array.isArray(data.combat_events) && data.combat_events.length > 0) {
+        _pendingGuiEvents.push(...data.combat_events);
+    }
+    const isKO = (data.player1.heart <= 0 || data.player2.heart <= 0);
+    if (document.hidden || isKO) {
+        if (_guiRafId) {
+            cancelAnimationFrame(_guiRafId);
+            _guiRafId = 0;
+        }
+        const merged = _pendingGuiEvents.length ? Object.assign({}, data, { combat_events: _pendingGuiEvents }) : data;
+        _pendingGuiEvents = [];
+        _pendingGuiFrame = null;
+        draw_on_camvas(merged);
+        return;
+    }
+    _pendingGuiFrame = data;
+    if (!_guiRafId) {
+        _guiRafId = requestAnimationFrame(() => {
+            _guiRafId = 0;
+            const frame = _pendingGuiFrame;
+            _pendingGuiFrame = null;
+            if (!frame) return;
+            const merged = _pendingGuiEvents.length ? Object.assign({}, frame, { combat_events: _pendingGuiEvents }) : frame;
+            _pendingGuiEvents = [];
+            draw_on_camvas(merged);
+        });
+    }
+}
+
+socket.on('update_game_gui', onUpdateGameGui);
 
 // --- PRIVATE IN-EDITOR DIAGNOSTICS (Opponent never sees this) ---
 function showDiagnostics(msg) {
