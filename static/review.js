@@ -26,6 +26,7 @@
         pendingMyEvents: [],
         pendingOppEvents: [],
         selectedIdx: -1,
+        defaultFocusIdx: 0,
         finalized: false,
         isBotMatch: true,
         isOpen: false,
@@ -200,9 +201,18 @@
         const myEng = Math.max(0, Math.min(100, Math.round(Number(me.energy ?? 100))));
         const oppEng = Math.max(0, Math.min(100, Math.round(Number(opp.energy ?? 100))));
 
-        const hpAdv = ((myHp - oppHp) / maxHp) * 76;
-        const engAdv = ((myEng - oppEng) / 100) * 14;
-        const score = Math.max(-100, Math.min(100, Math.round((hpAdv + engAdv + state.defenseMomentumBoost) * 10) / 10));
+        let score;
+        if (myHp <= 0 && oppHp > 0) {
+            score = -100;
+        } else if (oppHp <= 0 && myHp > 0) {
+            score = 100;
+        } else if (myHp <= 0 && oppHp <= 0) {
+            score = 0;
+        } else {
+            const hpAdv = Math.max(-84, Math.min(84, (myHp - oppHp) * 14));
+            const engAdv = ((myEng - oppEng) / 100) * 8;
+            score = Math.max(-96, Math.min(96, Math.round((hpAdv + engAdv + state.defenseMomentumBoost) * 10) / 10));
+        }
 
         // Gentle decay of transient shield/clash bonus
         state.defenseMomentumBoost *= 0.65;
@@ -713,15 +723,21 @@
 
         bindInteractions();
 
-        const initialIdx = worstIdx >= 0 ? worstIdx : (bestIdx >= 0 ? bestIdx : state.samples.length - 1);
+        state.defaultFocusIdx = worstIdx >= 0 ? worstIdx : (bestIdx >= 0 ? bestIdx : state.samples.length - 1);
+        const scrubber = document.getElementById('review_time_scrubber');
+        if (scrubber) {
+            scrubber.max = String(Math.max(0, state.samples.length - 1));
+            scrubber.value = String(Math.max(0, state.defaultFocusIdx));
+        }
 
         if (toggleBtn && !state.boundToggle) {
             state.boundToggle = true;
             toggleBtn.addEventListener('click', () => {
                 setExpanded(!state.isOpen);
                 if (state.isOpen) {
-                    const idxToShow = state.selectedIdx >= 0 ? state.selectedIdx : initialIdx;
-                    requestAnimationFrame(() => updateInspector(idxToShow));
+                    const idxToShow = state.selectedIdx >= 0 ? state.selectedIdx : state.defaultFocusIdx;
+                    updateInspector(idxToShow);
+                    requestAnimationFrame(drawGraph);
                 }
             });
         }
