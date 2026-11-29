@@ -1028,34 +1028,43 @@ function insertSnippet(snippet) {
 window.insertSnippet = insertSnippet;
 
 // --- ⚡ 1-Click Action Snippet Runner (Zero-Friction Duel) ---
+function syncSnippetToEditorLazy(snippet) {
+    if (!snippet) return;
+    setTimeout(() => {
+        if (codeMirrorInstance) {
+            if (codeMirrorInstance.getValue() !== snippet) {
+                codeMirrorInstance.setValue(snippet);
+                codeMirrorInstance.save();
+            }
+            if (!isTouchDevice()) {
+                const wrapper = codeMirrorInstance.getWrapperElement();
+                if (wrapper) {
+                    wrapper.classList.remove("cm-insert-pulse");
+                    void wrapper.offsetWidth;
+                    wrapper.classList.add("cm-insert-pulse");
+                    setTimeout(() => wrapper.classList.remove("cm-insert-pulse"), 800);
+                }
+            }
+        } else {
+            const editor = document.getElementById("ide");
+            if (editor && editor.value !== snippet) {
+                editor.value = snippet;
+            }
+            if (typeof updateLineNumbers === 'function') updateLineNumbers();
+            if (typeof updateIndentGuides === 'function') updateIndentGuides();
+        }
+    }, 0);
+}
+window.syncSnippetToEditorLazy = syncSnippetToEditorLazy;
+
 function runSnippet(snippet) {
     if (window.AudioEngine) window.AudioEngine.playClick();
 
-    if (codeMirrorInstance) {
-        codeMirrorInstance.setValue(snippet);
-        codeMirrorInstance.save();
-        if (!isTouchDevice()) {
-            const wrapper = codeMirrorInstance.getWrapperElement();
-            if (wrapper) {
-                wrapper.classList.remove("cm-insert-pulse");
-                void wrapper.offsetWidth;
-                wrapper.classList.add("cm-insert-pulse");
-                setTimeout(() => wrapper.classList.remove("cm-insert-pulse"), 800);
-            }
-        }
-    } else {
-        const editor = document.getElementById("ide");
-        if (editor) {
-            editor.value = snippet;
-        }
-    }
-
-    if (typeof updateLineNumbers === 'function') updateLineNumbers();
-    if (typeof updateIndentGuides === 'function') updateIndentGuides();
-
+    // Send network action immediately before non-blocking CodeMirror display sync
     if (typeof run === 'function') {
         run(snippet);
     }
+    syncSnippetToEditorLazy(snippet);
 }
 
 window.runSnippet = runSnippet;
@@ -1068,12 +1077,16 @@ window.triggerTacticalAction = function(btnId, snippet, cooldownMs) {
         return;
     }
 
-    if (btn.classList.contains('is-on-cooldown')) {
-        // Visual buzz feedback if player attempts action while on cooldown
+    if (btn.classList.contains('is-on-cooldown') || btn.classList.contains('is-low-energy')) {
+        // Visual buzz feedback if player attempts action while on cooldown or low energy
         btn.classList.remove('pill-buzz-denied');
         void btn.offsetWidth;
         btn.classList.add('pill-buzz-denied');
         setTimeout(() => btn.classList.remove('pill-buzz-denied'), 280);
+        if (btn.classList.contains('is-low-energy') && typeof logCombatTelemetry === 'function') {
+            const need = btn.getAttribute('data-need-energy') || 'energy';
+            logCombatTelemetry('warn', '[ENERGY]', `Need ${need} for ${snippet}`);
+        }
         return;
     }
 

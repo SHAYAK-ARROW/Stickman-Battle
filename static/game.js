@@ -1284,6 +1284,9 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
 
         // 1.5 Action Sequence Completion & Queued Snippet Execution
         const myPlayer = (MY_PLAYER_ID === 1) ? data.player1 : data.player2;
+        if (myPlayer && typeof myPlayer.energy === 'number' && typeof window.updateQuickDockEnergy === 'function') {
+            window.updateQuickDockEnergy(myPlayer.energy);
+        }
         const myActionsCount = (myPlayer && typeof myPlayer.actions_count === 'number') ? myPlayer.actions_count : 0;
         if (window._prevActionsCount !== undefined && window._prevActionsCount > 0 && myActionsCount === 0) {
             logCombatTelemetry('code', '[COMPLETE]', 'Action sequence finished · Ready for next command!');
@@ -2561,6 +2564,35 @@ function run(customSnippet) {
     }, 2500);
 }
 
+const QUICK_DOCK_ENERGY_COSTS = {
+    dock_btn_1: 0,
+    dock_btn_2: 10,
+    dock_btn_3: 5,
+    dock_btn_4: 25,
+    dock_btn_5: 10,
+    dock_btn_6: 15
+};
+const _prevDockLowState = {};
+
+window.updateQuickDockEnergy = function(energy) {
+    const curEnergy = typeof energy === 'number' ? energy : 100;
+    for (const btnId in QUICK_DOCK_ENERGY_COSTS) {
+        const cost = QUICK_DOCK_ENERGY_COSTS[btnId];
+        if (cost <= 0) continue;
+        const isLow = curEnergy < cost;
+        if (_prevDockLowState[btnId] === isLow) continue;
+        _prevDockLowState[btnId] = isLow;
+        const btn = document.getElementById(btnId);
+        if (!btn) continue;
+        btn.classList.toggle('is-low-energy', isLow);
+        if (isLow) {
+            btn.setAttribute('data-need-energy', `⚡${cost}`);
+        } else {
+            btn.removeAttribute('data-need-energy');
+        }
+    }
+};
+
 window.drainSnippetQueue = function(minDelayMs = 100) {
     if (!window._snippetQueue || window._snippetQueue.length === 0) return;
     clearTimeout(window._quickQueueDrainTimer);
@@ -2580,20 +2612,20 @@ window.drainSnippetQueue = function(minDelayMs = 100) {
 
 window.executeSnippetDirect = function(snippet) {
     if (!snippet) return;
-    if (window.codeMirrorInstance) {
-        window.codeMirrorInstance.setValue(snippet);
-        window.codeMirrorInstance.save();
+    run(snippet);
+    if (typeof window.syncSnippetToEditorLazy === 'function') {
+        window.syncSnippetToEditorLazy(snippet);
     } else {
         const ide = document.getElementById("ide");
-        if (ide) ide.value = snippet;
+        if (ide && ide.value !== snippet) ide.value = snippet;
     }
-    run(snippet);
 };
 
 function request_restart() {
     closeVictoryDialog();
     latestVictoryReceipt = null;
     prevGameOver = false;
+    if (typeof window.updateQuickDockEnergy === 'function') window.updateQuickDockEnergy(100);
     if (window.MatchReview && typeof window.MatchReview.reset === 'function') {
         const cm = window.codeMirrorInstance || window.editor;
         const curCode = cm && typeof cm.getValue === 'function' ? cm.getValue() : '';
@@ -2625,6 +2657,7 @@ socket.on('game_restarted', () => {
     closeVictoryDialog();
     latestVictoryReceipt = null;
     prevGameOver = false;
+    if (typeof window.updateQuickDockEnergy === 'function') window.updateQuickDockEnergy(100);
     if (window.MatchReview && typeof window.MatchReview.reset === 'function') {
         const cm = window.codeMirrorInstance || window.editor;
         const curCode = cm && typeof cm.getValue === 'function' ? cm.getValue() : '';

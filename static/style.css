@@ -3056,6 +3056,29 @@ button { color: inherit; }
     filter: saturate(0.5);
 }
 
+.dock-action-circle.is-low-energy {
+    opacity: 0.45;
+    filter: grayscale(0.7);
+}
+
+.dock-action-circle.is-low-energy::after {
+    content: attr(data-need-energy);
+    position: absolute;
+    bottom: -4px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(15, 23, 42, 0.95);
+    border: 1px solid rgba(250, 204, 21, 0.65);
+    color: #fde047;
+    font-size: 9px;
+    font-weight: 800;
+    line-height: 1;
+    padding: 1px 4px;
+    border-radius: 6px;
+    pointer-events: none;
+    z-index: 4;
+}
+
 .dock-action-circle.is-on-cooldown .circle-cooldown-sweep {
     opacity: 1;
     background: conic-gradient(rgba(0, 0, 0, 0.8) 0%, rgba(0, 0, 0, 0.8) var(--cooldown-pct, 100%), transparent var(--cooldown-pct, 100%));
