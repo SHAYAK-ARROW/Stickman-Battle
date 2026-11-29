@@ -441,6 +441,9 @@ function showDefeatDialog(oppTitle, combatDuration, opponentHp, codeLines, isDra
             } else {
                 dialog.setAttribute('open', '');
             }
+            if (window.MatchReview && typeof window.MatchReview.renderIntoDialog === 'function') {
+                window.MatchReview.renderIntoDialog(typeof IS_BOT_ROOM !== 'undefined' && IS_BOT_ROOM);
+            }
         } catch(e) {}
     }, 1600);
 }
@@ -528,6 +531,9 @@ function showVictoryDialog(data) {
                 dialog.showModal();
             } else {
                 dialog.setAttribute('open', '');
+            }
+            if (window.MatchReview && typeof window.MatchReview.renderIntoDialog === 'function') {
+                window.MatchReview.renderIntoDialog(typeof IS_BOT_ROOM !== 'undefined' && IS_BOT_ROOM);
             }
         } catch(e) {}
     }, 1600);
@@ -1066,6 +1072,10 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
     if (!data || !data.player1 || !data.player2) return;
     if (!isLocalAnimFrame) {
         window._arenaLastFrame = data;
+    }
+
+    if (!isLocalAnimFrame && window.MatchReview && typeof window.MatchReview.recordFrame === 'function') {
+        window.MatchReview.recordFrame(data, typeof MY_PLAYER_ID !== 'undefined' ? MY_PLAYER_ID : 1);
     }
 
     const isPaused = !!data.is_paused;
@@ -2504,6 +2514,9 @@ function run(customSnippet) {
         "room_id": typeof ROOM_ID !== 'undefined' ? ROOM_ID : 'default'
     };
     socket.emit("run_code", payload);
+    if (window.MatchReview && typeof window.MatchReview.recordCodeRun === 'function') {
+        window.MatchReview.recordCodeRun(code);
+    }
 
     const activeLines = code.trim().split('\n').filter(l => l.trim() && !l.trim().startsWith('#'));
     const firstCmd = activeLines[0] || code.trim().split('\n')[0] || "custom algorithm";
@@ -2538,6 +2551,11 @@ function request_restart() {
     closeVictoryDialog();
     latestVictoryReceipt = null;
     prevGameOver = false;
+    if (window.MatchReview && typeof window.MatchReview.reset === 'function') {
+        const cm = window.codeMirrorInstance || window.editor;
+        const curCode = cm && typeof cm.getValue === 'function' ? cm.getValue() : '';
+        window.MatchReview.reset(curCode);
+    }
     window._koAnimStartAt = 0;
     window._koSparkedPlayers = {};
     window._entranceStartAt = Date.now();
@@ -2564,6 +2582,11 @@ socket.on('game_restarted', () => {
     closeVictoryDialog();
     latestVictoryReceipt = null;
     prevGameOver = false;
+    if (window.MatchReview && typeof window.MatchReview.reset === 'function') {
+        const cm = window.codeMirrorInstance || window.editor;
+        const curCode = cm && typeof cm.getValue === 'function' ? cm.getValue() : '';
+        window.MatchReview.reset(curCode);
+    }
     window._koAnimStartAt = 0;
     window._koSparkedPlayers = {};
     if (!window._entranceStartAt || (Date.now() - window._entranceStartAt) > 1600) {
