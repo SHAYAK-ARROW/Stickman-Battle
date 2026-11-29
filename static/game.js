@@ -818,6 +818,8 @@ let prevP1Attacking = false;
 let prevP2Attacking = false;
 let activeSpellKeys = new Set();
 let prevGameOver = false;
+let _awaitingRematchLiveFrame = false;
+let _rematchIgnoreKoUntil = 0;
 let p1HitFlashUntil = 0;
 let p2HitFlashUntil = 0;
 let prevClash = false;
@@ -1125,7 +1127,15 @@ function getPlayerProfileTheme() {
 
 function draw_on_camvas(data, isLocalAnimFrame = false) {
     if (!data || !data.player1 || !data.player2) return;
+    const isKOFrame = (data.player1.heart <= 0 || data.player2.heart <= 0);
     if (!isLocalAnimFrame) {
+        if (!isKOFrame) {
+            _awaitingRematchLiveFrame = false;
+            _rematchIgnoreKoUntil = 0;
+        } else if (_awaitingRematchLiveFrame || Date.now() < _rematchIgnoreKoUntil) {
+            // Ignore in-flight Round 1 KO packets arriving during rematch reset
+            return;
+        }
         window._arenaLastFrame = data;
     }
 
@@ -2429,12 +2439,16 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
                 runBtn.disabled = true;
                 runBtn.innerText = "⏸️ Match Paused";
             }
-        } else if (data.is_match_active && runBtn.disabled && (runBtn.innerText.includes("Paused") || runBtn.innerText.includes("Waiting"))) {
-            // Self-healing: if server reports active match and unpaused, ensure button is ready
+        } else if (data.is_match_active && runBtn.disabled && runBtn.innerText !== "Running...") {
+            // Self-healing: if server reports active match and unpaused, clear any stale Wait/Pause/Match-Over lock
             runBtn.disabled = false;
             runBtn.innerText = "▶ RUN CODE (Ctrl+Enter)";
+            runBtn.style.opacity = "1";
             const waitScreen = document.getElementById('wait_screen');
             if (waitScreen) waitScreen.style.display = 'none';
+            if (typeof window.drainSnippetQueue === 'function') {
+                window.drainSnippetQueue(50);
+            }
         }
     }
 }
@@ -2621,10 +2635,27 @@ window.executeSnippetDirect = function(snippet) {
     }
 };
 
-function request_restart() {
+let _pendingGuiFrame = null;
+let _pendingGuiEvents = [];
+let _guiRafId = 0;
+
+function resetClientMatchUiState(preserveEntrance = false) {
     closeVictoryDialog();
     latestVictoryReceipt = null;
     prevGameOver = false;
+    _awaitingRematchLiveFrame = true;
+    _rematchIgnoreKoUntil = Date.now() + 1500;
+
+    if (_guiRafId) {
+        cancelAnimationFrame(_guiRafId);
+        _guiRafId = 0;
+    }
+    _pendingGuiFrame = null;
+    _pendingGuiEvents = [];
+    clearTimeout(window._quickQueueDrainTimer);
+    window._snippetQueue = [];
+    window._lastSocketRunSentAt = 0;
+
     if (typeof window.updateQuickDockEnergy === 'function') window.updateQuickDockEnergy(100);
     if (window.MatchReview && typeof window.MatchReview.reset === 'function') {
         const cm = window.codeMirrorInstance || window.editor;
@@ -2633,12 +2664,29 @@ function request_restart() {
     }
     window._koAnimStartAt = 0;
     window._koSparkedPlayers = {};
-    window._entranceStartAt = Date.now();
-    window._entranceDuration = 1400;
-    startArenaCinematicLoop(1450);
+    if (!preserveEntrance || !window._entranceStartAt || (Date.now() - window._entranceStartAt) > 1600) {
+        window._entranceStartAt = Date.now();
+        window._entranceDuration = 1400;
+        startArenaCinematicLoop(1450);
+    }
     matchStartTime = Date.now();
     matchCodeRunCount = 0;
     matchTrackedStarted = false;
+
+    const restartBtn = document.getElementById('restart_btn');
+    if (restartBtn) restartBtn.style.display = 'none';
+    const exitMatchBtn = document.getElementById('exit_match_btn');
+    if (exitMatchBtn) exitMatchBtn.style.display = 'none';
+    const runBtn = document.getElementById('run_btn');
+    if (runBtn) {
+        runBtn.disabled = false;
+        runBtn.innerText = "▶ RUN CODE (Ctrl+Enter)";
+        runBtn.style.opacity = "1";
+    }
+}
+
+function request_restart() {
+    resetClientMatchUiState(false);
     window.gateDismissed = true;
     trackGameEvent('game_rematch_requested', {
         mode: (typeof IS_BOT_ROOM !== 'undefined' && IS_BOT_ROOM) ? 'bot' : 'pvp',
@@ -2654,55 +2702,25 @@ function request_restart() {
 
 socket.on('game_restarted', () => {
     console.log("Game restarted!");
-    closeVictoryDialog();
-    latestVictoryReceipt = null;
-    prevGameOver = false;
-    if (typeof window.updateQuickDockEnergy === 'function') window.updateQuickDockEnergy(100);
-    if (window.MatchReview && typeof window.MatchReview.reset === 'function') {
-        const cm = window.codeMirrorInstance || window.editor;
-        const curCode = cm && typeof cm.getValue === 'function' ? cm.getValue() : '';
-        window.MatchReview.reset(curCode);
-    }
-    window._koAnimStartAt = 0;
-    window._koSparkedPlayers = {};
-    if (!window._entranceStartAt || (Date.now() - window._entranceStartAt) > 1600) {
-        window._entranceStartAt = Date.now();
-        window._entranceDuration = 1400;
-        startArenaCinematicLoop(1450);
-    }
-    matchStartTime = Date.now();
-    matchCodeRunCount = 0;
-    matchTrackedStarted = false;
+    resetClientMatchUiState(true);
     try {
         const roomKey = typeof ROOM_ID !== 'undefined' ? ROOM_ID : 'default';
         sessionStorage.setItem('sb_gate_entered_' + roomKey, 'true');
     } catch(e) {}
-    window._snippetQueue = [];
-    const restartBtn = document.getElementById('restart_btn');
-    if (restartBtn) {
-        restartBtn.style.display = 'none';
-    }
-    const exitMatchBtn = document.getElementById('exit_match_btn');
-    if (exitMatchBtn) {
-        exitMatchBtn.style.display = 'none';
-    }
-    const runBtn = document.getElementById('run_btn');
-    if (runBtn) {
-        runBtn.disabled = false;
-        runBtn.innerText = "▶ RUN CODE (Ctrl+Enter)";
-    }
 });
-
-let _pendingGuiFrame = null;
-let _pendingGuiEvents = [];
-let _guiRafId = 0;
 
 function onUpdateGameGui(data) {
     if (!data || !data.player1 || !data.player2) return;
+    const isKO = (data.player1.heart <= 0 || data.player2.heart <= 0);
+    if (!isKO) {
+        _awaitingRematchLiveFrame = false;
+        _rematchIgnoreKoUntil = 0;
+    } else if (_awaitingRematchLiveFrame || Date.now() < _rematchIgnoreKoUntil) {
+        return;
+    }
     if (Array.isArray(data.combat_events) && data.combat_events.length > 0) {
         _pendingGuiEvents.push(...data.combat_events);
     }
-    const isKO = (data.player1.heart <= 0 || data.player2.heart <= 0);
     if (document.hidden || isKO) {
         if (_guiRafId) {
             cancelAnimationFrame(_guiRafId);

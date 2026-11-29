@@ -712,8 +712,11 @@ def handle_start_match(data=None):
         return
     if not room.is_match_active:
         room.is_match_active = True
-        if getattr(room, 'bot', None) and hasattr(room.bot, 'last_decision_time'):
-            room.bot.last_decision_time = time.time() + 1.0  # 1.0s combat grace before bot moves
+        if getattr(room, 'bot', None):
+            if hasattr(room.bot, 'last_decision_time'):
+                room.bot.last_decision_time = time.time() + 1.0  # 1.0s combat grace before bot moves
+            if hasattr(room.bot, 'last_player_aggro_time'):
+                room.bot.last_player_aggro_time = time.time() + 1.0
         logger.info(f"Room [{room_id}] -> Match officially started by Player {auth.get('player_id', 1)} via Enter Battle.")
         socketio.emit('match_start', to=room_id)
 
@@ -993,13 +996,29 @@ def handle_restart_game(data=None):
     if getattr(room, 'is_bot_room', False):
         room.connected_players.add(2)
         room.is_match_active = True
-        if getattr(room, 'bot', None) and hasattr(room.bot, 'last_decision_time'):
-            room.bot.last_decision_time = time.time() + 1.0  # Match 1.0s entrance grace on rematch
+        if getattr(room, 'bot', None):
+            if hasattr(room.bot, 'last_decision_time'):
+                room.bot.last_decision_time = time.time() + 1.0  # Match 1.0s entrance grace on rematch
+            if hasattr(room.bot, 'last_player_aggro_time'):
+                room.bot.last_player_aggro_time = time.time() + 1.0
     elif 1 in room.connected_players and 2 in room.connected_players:
         room.is_match_active = True
     socketio.emit('game_restarted', to=room_id)
     if room.is_match_active:
         socketio.emit('match_start', to=room_id)
+    fresh_gui = {
+        'is_match_active': room.is_match_active,
+        'is_paused': False,
+        'paused_by': None,
+        'pause_seconds_left': 0,
+        'player1': _serialize_player_state(room.player1),
+        'player2': _serialize_player_state(room.player2),
+        'spells': [],
+        'combat_events': [],
+        'clash': False
+    }
+    room.last_gui_emit_time = time.time()
+    socketio.emit('update_game_gui', fresh_gui, to=room_id)
 
 @socketio.on('reply_input')
 def handle_reply_input(data):

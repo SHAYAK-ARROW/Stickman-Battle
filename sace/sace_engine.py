@@ -1884,14 +1884,16 @@ class MasterBotBrain:
         """
         self_stance, enemy_stance = get_health_stance(self_hp, enemy_hp)
 
-        # 1. Survival Stance: Bot is in critical health -> NO risky blind attacks!
+        # 1. Survival Stance: Bot is in critical health -> disciplined defense CLOSE, aggressive pressure MID/FAR
         if self_stance == "CRITICAL":
             if dist_cat == "CLOSE":
                 return ("block", 0) if self_energy >= 10 else ("crouch", 0)
             elif dist_cat == "MID":
-                return ("dodge", 2) if self_energy >= 10 else ("move", 1)
+                if self_energy >= 45 and random.random() < 0.55:
+                    return random.choice([("tan_spike", 55), ("sin_wave", 55)])
+                return ("run", 3) if self_energy < 30 else random.choice([("run", 3), ("dash", 2)])
             else:
-                return ("sec_barrier", 60) if self_energy >= 20 else ("move", 1)
+                return ("dash", 4) if self_energy >= 70 else ("run", 5)
 
         # 2. Executioner Stance: Enemy is 1-2 hits from defeat -> aggressive burst!
         if enemy_stance == "LETHAL_WINDOW":
@@ -1968,14 +1970,10 @@ class MasterBotBrain:
                     candidates.append(("tan_spike", 45))
             return random.choice(candidates)
         else:
-            candidates = []
-            # Long range: Use free sprint (run costs 0 energy!) to conserve stamina
-            candidates.extend([("run", 4), ("run", 5), ("move", 3)])
-            # Only use dash or offensive spells if energy is high (>= 55)
-            if self_energy >= 55:
+            # Long range: sprint aggressively for 0 energy instead of burning energy far away
+            candidates = [("run", 4), ("run", 5), ("move", 3)]
+            if self_energy >= 65:
                 candidates.append(("dash", 3))
-            if self_energy >= 60:
-                candidates.append(("sin_wave", 45))
             return random.choice(candidates)
 
     # --------------------------------------------------------------------------
