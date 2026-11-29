@@ -34,9 +34,38 @@ COMPRESSIBLE_MIMETYPES = (
     'image/svg+xml',
 )
 
+def _load_local_env(env_path=None):
+    """Load key=value pairs from a local .env file without overriding set env vars."""
+    path = env_path or os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.isfile(path):
+        return
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            for raw_line in fh:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                if line.startswith("export "):
+                    line = line[len("export "):].strip()
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                    val = val[1:-1]
+                if key:
+                    os.environ.setdefault(key, val)
+    except OSError as exc:
+        logger.warning(f"Could not read local .env file: {exc}")
+
+_load_local_env()
+
 app = Flask(__name__)
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 86400
-app.secret_key = os.environ.get("FLASK_SECRET_KEY", "stickman_battle_sace_v2_anti_cheat_secret_2026")
+_configured_secret = os.environ.get("FLASK_SECRET_KEY", "").strip()
+if not _configured_secret:
+    _configured_secret = secrets.token_hex(32)
+    logger.warning("FLASK_SECRET_KEY not set in environment; using ephemeral per-process key.")
+app.secret_key = _configured_secret
 SECRET_KEY_BYTES = app.secret_key.encode('utf-8')
 
 _ASSET_VERSION_CACHE = {}
