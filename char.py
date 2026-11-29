@@ -233,7 +233,7 @@ class Body(Character):
             if hasattr(self, 'sword') and getattr(self.sword, 'attack_state', 0) != 0:
                 if not (hasattr(self, 'shield') and self.shield.block_timer > 0):
                     self.attack_wait_ticks = getattr(self, 'attack_wait_ticks', 0) + 1
-                    if self.attack_wait_ticks < 35:
+                    if self.attack_wait_ticks < 55:
                         return
                     else:
                         self.attack_wait_ticks = 0

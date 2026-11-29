@@ -124,7 +124,13 @@ class GameEngine:
                 if is_swing:
                     speed_angle = 14  # Swift horizontal slash
                 elif is_heavy:
-                    speed_angle = 6   # Heavy windup
+                    # Dramatic windup, snappy cleave downswing, clean recovery
+                    if sword.attack_state == 2:
+                        speed_angle = 15
+                    elif sword.attack_state == 3:
+                        speed_angle = 9
+                    else:
+                        speed_angle = 7
                 else:
                     speed_angle = 8   # Normal slash
                 

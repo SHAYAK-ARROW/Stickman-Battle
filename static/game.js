@@ -390,6 +390,24 @@ function resolveMatchCodeSummary() {
     };
 }
 
+function stripEmojiSafe(text) {
+    try {
+        return String(text || '').replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').trim();
+    } catch (e) {
+        return String(text || '').trim();
+    }
+}
+
+function safeEncodeShareText(text) {
+    try {
+        return encodeURIComponent(String(text || ''));
+    } catch (e) {
+        // Strip lone UTF-16 surrogates if any external input contained malformed pairs
+        const cleaned = String(text || '').replace(/[\uD800-\uDFFF]/g, '');
+        return encodeURIComponent(cleaned);
+    }
+}
+
 function showDefeatDialog(oppTitle, combatDuration, opponentHp, codeSummary, isDraw = false) {
     const dialog = document.getElementById('victory_challenge_dialog');
     if (!dialog) return;
@@ -426,7 +444,7 @@ function showDefeatDialog(oppTitle, combatDuration, opponentHp, codeSummary, isD
     const linesEl = document.getElementById('vic_code_lines');
     if (linesEl) linesEl.innerText = codeInfo.label;
 
-    const cleanOpp = oppTitle.replace(/[👑🥋🌱🛡️📐🗡️🔥🐣]/g, '').trim();
+    const cleanOpp = stripEmojiSafe(oppTitle);
     const shareUrl = window.location.origin ? window.location.origin : 'https://arrows-dev.itch.io/stickman-battle';
 
     // Pure English challenge text:
@@ -444,7 +462,7 @@ function showDefeatDialog(oppTitle, combatDuration, opponentHp, codeSummary, isD
 
     const waBtn = document.getElementById('btn_whatsapp_share');
     if (waBtn) {
-        waBtn.href = `https://api.whatsapp.com/send?text=${encodeURIComponent(challengeMsg)}`;
+        waBtn.href = `https://api.whatsapp.com/send?text=${safeEncodeShareText(challengeMsg)}`;
     }
 
     const waText = document.getElementById('btn_whatsapp_share_text');
@@ -501,7 +519,7 @@ function showVictoryDialog(data) {
     const linesEl = document.getElementById('vic_code_lines');
     if (linesEl) linesEl.innerText = codeInfo.label;
 
-    const oppName = (data.opponent_title || 'SACE Bot').replace(/[👑🥋🌱🛡️📐🗡️🔥🐣]/g, '').trim();
+    const oppName = stripEmojiSafe(data.opponent_title || 'SACE Bot');
     const shareUrl = window.location.origin ? window.location.origin : 'https://arrows-dev.itch.io/stickman-battle';
     const challengeMsg = `⚔️ I just defeated ${oppName} in Stickman Battle in ${data.combat_duration}s with ${data.hp_remaining}/10 HP (${codeInfo.sharePhrase})!\nCan your code beat mine? 🔥\n🎮 Play free in browser 👉 ${shareUrl}`;
     currentMatchChallengeMsg = challengeMsg;
@@ -511,7 +529,7 @@ function showVictoryDialog(data) {
 
     const waBtn = document.getElementById('btn_whatsapp_share');
     if (waBtn) {
-        waBtn.href = `https://api.whatsapp.com/send?text=${encodeURIComponent(challengeMsg)}`;
+        waBtn.href = `https://api.whatsapp.com/send?text=${safeEncodeShareText(challengeMsg)}`;
     }
 
     const waText = document.getElementById('btn_whatsapp_share_text');
@@ -627,7 +645,7 @@ function closeVictoryDialog() {
         } else {
             dialog.removeAttribute('open');
         }
-        dialog.classList.remove('is-defeat');
+        dialog.classList.remove('is-defeat', 'is-draw');
     }
 }
 
@@ -1271,14 +1289,8 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
             logCombatTelemetry('code', '[COMPLETE]', 'Action sequence finished · Ready for next command!');
             
             // Pop queued snippet if any from fast 1-click combo buffer
-            if (window._snippetQueue && window._snippetQueue.length > 0) {
-                const nextSnippet = window._snippetQueue.shift();
-                logCombatTelemetry('code', '[COMBO POP]', `Executing queued combo: ${nextSnippet} (${window._snippetQueue.length} remaining)`);
-                setTimeout(() => {
-                    if (typeof window.executeSnippetDirect === 'function') {
-                        window.executeSnippetDirect(nextSnippet);
-                    }
-                }, 100);
+            if (typeof window.drainSnippetQueue === 'function') {
+                window.drainSnippetQueue(100);
             }
         }
         window._prevActionsCount = myActionsCount;
@@ -1660,8 +1672,8 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
             const isSwing = player.is_swing;
             const actualLen = isHeavy ? swordLen + 10 : swordLen;
 
-            // Record motion blur trail during attack swing
-            if ((player.attack_state === 2 || isHeavy || isSwing) && playerKey && swordTrails[playerKey]) {
+            // Record motion blur trail cleanly during active slash swing (attack_state === 2)
+            if (player.attack_state === 2 && playerKey && swordTrails[playerKey]) {
                 const tipX = sword_hand_x + Math.sin(rad) * actualLen;
                 const tipY = sword_hand_y - Math.cos(rad) * actualLen;
                 swordTrails[playerKey].push({
@@ -2275,6 +2287,7 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
     }
 
     if (is_game_over && !prevGameOver && !isLocalAnimFrame) {
+        prevGameOver = true;
         window._koAnimStartAt = Date.now();
         window._koSparkedPlayers = {};
         startArenaCinematicLoop(2200);
@@ -2468,16 +2481,7 @@ function run(customSnippet) {
             window._snippetQueue.push(customSnippet);
             logCombatTelemetry('code', '[QUEUED]', `Combo queued: ${customSnippet} (#${window._snippetQueue.length})`);
         }
-        clearTimeout(window._quickQueueDrainTimer);
-        const waitMs = Math.max(120, 380 - serverCooldownElapsed);
-        window._quickQueueDrainTimer = setTimeout(() => {
-            if (window._snippetQueue && window._snippetQueue.length > 0 && (!runBtn || !runBtn.disabled)) {
-                const nextSnippet = window._snippetQueue.shift();
-                if (typeof window.executeSnippetDirect === 'function') {
-                    window.executeSnippetDirect(nextSnippet);
-                }
-            }
-        }, waitMs);
+        window.drainSnippetQueue(120);
         return;
     }
 
@@ -2556,6 +2560,23 @@ function run(customSnippet) {
         }
     }, 2500);
 }
+
+window.drainSnippetQueue = function(minDelayMs = 100) {
+    if (!window._snippetQueue || window._snippetQueue.length === 0) return;
+    clearTimeout(window._quickQueueDrainTimer);
+    const runBtn = document.getElementById("run_btn");
+    const elapsed = window._lastSocketRunSentAt ? (Date.now() - window._lastSocketRunSentAt) : 9999;
+    const waitMs = Math.max(minDelayMs, 385 - elapsed);
+    window._quickQueueDrainTimer = setTimeout(() => {
+        if (window._snippetQueue && window._snippetQueue.length > 0 && (!runBtn || !runBtn.disabled)) {
+            const nextSnippet = window._snippetQueue.shift();
+            logCombatTelemetry('code', '[COMBO POP]', `Executing queued combo: ${nextSnippet} (${window._snippetQueue.length} remaining)`);
+            if (typeof window.executeSnippetDirect === 'function') {
+                window.executeSnippetDirect(nextSnippet);
+            }
+        }
+    }, waitMs);
+};
 
 window.executeSnippetDirect = function(snippet) {
     if (!snippet) return;
@@ -2758,13 +2779,9 @@ socket.on('code_success', (data) => {
     // Drain queued snippets if player is idle / no pending actions
     if (window._snippetQueue && window._snippetQueue.length > 0) {
         if (!window._prevActionsCount || window._prevActionsCount === 0 || (data && data.no_action)) {
-            const nextSnippet = window._snippetQueue.shift();
-            logCombatTelemetry('code', '[COMBO POP]', `Executing queued combo: ${nextSnippet} (${window._snippetQueue.length} remaining)`);
-            setTimeout(() => {
-                if (typeof window.executeSnippetDirect === 'function') {
-                    window.executeSnippetDirect(nextSnippet);
-                }
-            }, 120);
+            if (typeof window.drainSnippetQueue === 'function') {
+                window.drainSnippetQueue(120);
+            }
         }
     }
 });
