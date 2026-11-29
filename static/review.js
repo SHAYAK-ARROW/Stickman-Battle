@@ -18,6 +18,8 @@
         samples: [],
         codeTimeline: [], // [{ t, code }]
         latestCode: '',
+        lastEditorLines: 0,
+        quickMoveCount: 0,
         defenseMomentumBoost: 0,
         lastOppSpellSig: '',
         lastMySpellSig: '',
@@ -26,10 +28,35 @@
         selectedIdx: -1,
         finalized: false,
         isBotMatch: true,
+        isOpen: false,
+        boundToggle: false,
         boundScrubber: false,
         boundCanvas: false,
         resizeBound: false
     };
+
+    function countExecutableLines(codeStr) {
+        if (!codeStr || typeof codeStr !== 'string') return 0;
+        const lines = codeStr.split('\n');
+        let count = 0;
+        for (let i = 0; i < lines.length; i++) {
+            const trimmed = lines[i].trim();
+            if (trimmed.length > 0 && !trimmed.startsWith('#')) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    function setExpanded(open) {
+        state.isOpen = !!open;
+        const card = document.getElementById('match_review_card');
+        const btn = document.getElementById('btn_toggle_match_review');
+        const chev = document.getElementById('rev_toggle_chevron');
+        if (card) card.style.display = state.isOpen ? 'flex' : 'none';
+        if (btn) btn.setAttribute('aria-expanded', state.isOpen ? 'true' : 'false');
+        if (chev) chev.innerText = state.isOpen ? '▴' : '▾';
+    }
 
     function reset(initialCode) {
         state.activeElapsedSec = 0;
@@ -38,6 +65,8 @@
         state.samples = [];
         state.codeTimeline = [];
         state.latestCode = (typeof initialCode === 'string' && initialCode.trim()) ? initialCode.trim() : '';
+        state.lastEditorLines = 0;
+        state.quickMoveCount = 0;
         if (state.latestCode) {
             state.codeTimeline.push({ t: 0, code: state.latestCode });
         }
@@ -48,18 +77,54 @@
         state.pendingOppEvents = [];
         state.selectedIdx = -1;
         state.finalized = false;
+        setExpanded(false);
+        const section = document.getElementById('match_review_section');
+        if (section) section.style.display = 'none';
     }
 
-    function recordCodeRun(code) {
+    function recordCodeRun(code, isQuickMove = false) {
         if (!code || typeof code !== 'string') return;
         const clean = code.trim();
         if (!clean) return;
         state.latestCode = clean;
+        if (isQuickMove) {
+            state.quickMoveCount++;
+        } else {
+            const execLines = countExecutableLines(clean);
+            if (execLines > 0) {
+                state.lastEditorLines = execLines;
+            }
+        }
         const t = Number(state.activeElapsedSec.toFixed(1));
         const last = state.codeTimeline[state.codeTimeline.length - 1];
         if (!last || last.code !== clean || Math.abs(last.t - t) >= 0.4) {
             state.codeTimeline.push({ t, code: clean });
         }
+    }
+
+    function getCodeLineSummary(fallbackCode) {
+        if (state.lastEditorLines > 0) {
+            const n = state.lastEditorLines;
+            return {
+                count: n,
+                label: `${n} ${n === 1 ? 'line' : 'lines'}`,
+                sharePhrase: `${n} ${n === 1 ? 'line' : 'lines'} of Python`
+            };
+        }
+        if (state.quickMoveCount > 0) {
+            return {
+                count: 0,
+                label: `Quick Moves (${state.quickMoveCount})`,
+                sharePhrase: 'Quick Moves'
+            };
+        }
+        const fallbackCount = countExecutableLines(fallbackCode || state.latestCode);
+        const n = Math.max(1, fallbackCount);
+        return {
+            count: n,
+            label: `${n} ${n === 1 ? 'line' : 'lines'}`,
+            sharePhrase: `${n} ${n === 1 ? 'line' : 'lines'} of Python`
+        };
     }
 
     function getCodeAtTime(t) {
@@ -596,17 +661,28 @@
     }
 
     function renderIntoDialog(isBotMatch) {
+        const section = document.getElementById('match_review_section');
         const card = document.getElementById('match_review_card');
+        const toggleBtn = document.getElementById('btn_toggle_match_review');
+        const summarySpan = document.getElementById('rev_toggle_summary');
         if (!card) return;
         state.isBotMatch = !!isBotMatch;
 
         if (state.samples.length < 2) {
+            if (section) section.style.display = 'none';
             card.style.display = 'none';
             return;
         }
-        card.style.display = 'block';
+        if (section) section.style.display = 'flex';
 
         const { bestIdx, worstIdx } = computeTurningPoints();
+        if (summarySpan) {
+            const hints = [];
+            if (bestIdx >= 0) hints.push(`▲ ${formatTimeLabel(state.samples[bestIdx].t)}`);
+            if (worstIdx >= 0) hints.push(`▼ ${formatTimeLabel(state.samples[worstIdx].t)}`);
+            summarySpan.innerText = hints.length ? hints.join(' · ') : `${formatTimeLabel(state.samples[state.samples.length - 1].t)}`;
+        }
+
         const jumpRow = document.getElementById('rev_turning_points');
         const scroller = document.getElementById('rev_graph_scroller');
         if (jumpRow) {
@@ -638,12 +714,26 @@
         bindInteractions();
 
         const initialIdx = worstIdx >= 0 ? worstIdx : (bestIdx >= 0 ? bestIdx : state.samples.length - 1);
-        requestAnimationFrame(() => updateInspector(initialIdx));
+
+        if (toggleBtn && !state.boundToggle) {
+            state.boundToggle = true;
+            toggleBtn.addEventListener('click', () => {
+                setExpanded(!state.isOpen);
+                if (state.isOpen) {
+                    const idxToShow = state.selectedIdx >= 0 ? state.selectedIdx : initialIdx;
+                    requestAnimationFrame(() => updateInspector(idxToShow));
+                }
+            });
+        }
+
+        // Default to collapsed so Victory/Defeat action buttons stay above the fold on mobile
+        setExpanded(false);
     }
 
     global.MatchReview = {
         reset,
         recordCodeRun,
+        getCodeLineSummary,
         recordFrame,
         renderIntoDialog
     };

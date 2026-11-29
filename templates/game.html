@@ -667,8 +667,16 @@ else:
             </div>
         </div>
 
-        <!-- Time-Gap Match Momentum Review (0% Server Load) -->
-        <div id="match_review_card" class="match-review-card" style="display: none;">
+        <!-- Time-Gap Match Momentum Review (Collapsed by default, 0% Server Load) -->
+        <div id="match_review_section" class="match-review-section" style="display: none;">
+            <button id="btn_toggle_match_review" type="button" class="rev-toggle-btn" aria-expanded="false" aria-controls="match_review_card">
+                <span class="rev-toggle-left">📊 View Match Momentum &amp; Code</span>
+                <span class="rev-toggle-right">
+                    <span id="rev_toggle_summary" class="rev-toggle-summary"></span>
+                    <span id="rev_toggle_chevron" class="rev-toggle-chevron" aria-hidden="true">▾</span>
+                </span>
+            </button>
+            <div id="match_review_card" class="match-review-card" style="display: none;">
             <div class="rev-header-row">
                 <span class="rev-title">Match Momentum Timeline</span>
                 <span id="rev_time_badge" class="rev-time-badge">@ 0s</span>
@@ -702,6 +710,7 @@ else:
                     <pre id="rev_opp_move" class="rev-code-pre">idle</pre>
                 </div>
             </div>
+        </div>
         </div>
 
         <div class="vic-challenge-preview">

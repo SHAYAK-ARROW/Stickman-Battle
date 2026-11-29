@@ -373,9 +373,28 @@ let matchStartTime = Date.now();
 let matchCodeRunCount = 0;
 let matchTrackedStarted = false;
 
-function showDefeatDialog(oppTitle, combatDuration, opponentHp, codeLines, isDraw = false) {
+function resolveMatchCodeSummary() {
+    const cm = window.codeMirrorInstance || window.editor;
+    const rawEditor = cm && typeof cm.getValue === 'function' ? cm.getValue() : '';
+    if (window.MatchReview && typeof window.MatchReview.getCodeLineSummary === 'function') {
+        return window.MatchReview.getCodeLineSummary(rawEditor);
+    }
+    const cleanCount = rawEditor
+        ? rawEditor.split('\n').map(l => l.trim()).filter(l => l.length > 0 && !l.startsWith('#')).length
+        : 0;
+    const count = Math.max(1, cleanCount);
+    return {
+        count,
+        label: `${count} ${count === 1 ? 'line' : 'lines'}`,
+        sharePhrase: `${count} ${count === 1 ? 'line' : 'lines'} of Python`
+    };
+}
+
+function showDefeatDialog(oppTitle, combatDuration, opponentHp, codeSummary, isDraw = false) {
     const dialog = document.getElementById('victory_challenge_dialog');
     if (!dialog) return;
+
+    const codeInfo = (codeSummary && typeof codeSummary === 'object') ? codeSummary : resolveMatchCodeSummary();
 
     dialog.classList.toggle('is-defeat', !isDraw);
     dialog.classList.toggle('is-draw', !!isDraw);
@@ -405,7 +424,7 @@ function showDefeatDialog(oppTitle, combatDuration, opponentHp, codeLines, isDra
     if (hpEl) hpEl.innerText = `${opponentHp} / 10`;
 
     const linesEl = document.getElementById('vic_code_lines');
-    if (linesEl) linesEl.innerText = `${codeLines} ${codeLines === 1 ? 'line' : 'lines'}`;
+    if (linesEl) linesEl.innerText = codeInfo.label;
 
     const cleanOpp = oppTitle.replace(/[👑🥋🌱🛡️📐🗡️🔥🐣]/g, '').trim();
     const shareUrl = window.location.origin ? window.location.origin : 'https://arrows-dev.itch.io/stickman-battle';
@@ -478,18 +497,13 @@ function showVictoryDialog(data) {
     const hpEl = document.getElementById('vic_hp_remaining');
     if (hpEl) hpEl.innerText = `${data.hp_remaining} / 10`;
 
-    let codeLines = 1;
-    const cm = window.codeMirrorInstance || window.editor;
-    if (cm) {
-        const val = cm.getValue().trim();
-        codeLines = val ? val.split('\n').filter(l => l.trim().length > 0).length : 1;
-    }
+    const codeInfo = resolveMatchCodeSummary();
     const linesEl = document.getElementById('vic_code_lines');
-    if (linesEl) linesEl.innerText = `${codeLines} ${codeLines === 1 ? 'line' : 'lines'}`;
+    if (linesEl) linesEl.innerText = codeInfo.label;
 
     const oppName = (data.opponent_title || 'SACE Bot').replace(/[👑🥋🌱🛡️📐🗡️🔥🐣]/g, '').trim();
     const shareUrl = window.location.origin ? window.location.origin : 'https://arrows-dev.itch.io/stickman-battle';
-    const challengeMsg = `⚔️ I just defeated ${oppName} in Stickman Battle in ${data.combat_duration}s with ${data.hp_remaining}/10 HP (${codeLines} ${codeLines === 1 ? 'line' : 'lines'} of Python)!\nCan your code beat mine? 🔥\n🎮 Play free in browser 👉 ${shareUrl}`;
+    const challengeMsg = `⚔️ I just defeated ${oppName} in Stickman Battle in ${data.combat_duration}s with ${data.hp_remaining}/10 HP (${codeInfo.sharePhrase})!\nCan your code beat mine? 🔥\n🎮 Play free in browser 👉 ${shareUrl}`;
     currentMatchChallengeMsg = challengeMsg;
 
     const quoteEl = document.getElementById('vic_challenge_text');
@@ -2332,14 +2346,8 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
                 ? ((typeof STAGE_TITLES !== 'undefined' && STAGE_TITLES[BOT_DIFFICULTY]) || (BOT_DIFFICULTY.toUpperCase() + ' Bot'))
                 : 'Player 2';
             const botHp = (MY_PLAYER_ID === 1 && data.player2) ? data.player2.heart : ((MY_PLAYER_ID === 2 && data.player1) ? data.player1.heart : 5);
-            let codeLines = 1;
-            const cm = window.codeMirrorInstance || window.editor;
-            if (cm) {
-                const val = cm.getValue().trim();
-                codeLines = val ? val.split('\n').filter(l => l.trim().length > 0).length : 1;
-            }
             const combatDur = Math.max(1, Math.round((Date.now() - matchStartTime) / 1000));
-            showDefeatDialog(oppName, combatDur, botHp, codeLines, isDraw);
+            showDefeatDialog(oppName, combatDur, botHp, resolveMatchCodeSummary(), isDraw);
         }
     }
     if (!isLocalAnimFrame) {
@@ -2515,7 +2523,7 @@ function run(customSnippet) {
     };
     socket.emit("run_code", payload);
     if (window.MatchReview && typeof window.MatchReview.recordCodeRun === 'function') {
-        window.MatchReview.recordCodeRun(code);
+        window.MatchReview.recordCodeRun(code, Boolean(customSnippet));
     }
 
     const activeLines = code.trim().split('\n').filter(l => l.trim() && !l.trim().startsWith('#'));
