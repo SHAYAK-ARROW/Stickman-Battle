@@ -558,6 +558,48 @@ def join_room_game(room_id):
         bot_avatar_level=getattr(room, 'bot_avatar_level', '3'),
     )
 
+
+def _render_error_response(status_code, default_title, error):
+    """Render styled arena error page for browser requests (JSON for API routes)."""
+    desc = getattr(error, 'description', None) or str(error)
+    if request.path.startswith('/api/'):
+        return jsonify({'success': False, 'error': desc, 'code': status_code}), status_code
+    title = default_title
+    if status_code == 403 and 'Unknown room' in desc:
+        title = 'Arena Room Expired or Server Restarted'
+        desc = 'This arena session is no longer active (rooms reset if the server restarts or expires). Start a fresh duel from the lobby!'
+    return render_template(
+        'error.html',
+        error_code=status_code,
+        error_title=title,
+        error_message=desc,
+    ), status_code
+
+
+@app.errorhandler(400)
+def handle_bad_request(error):
+    return _render_error_response(400, 'Invalid Arena Link', error)
+
+
+@app.errorhandler(403)
+def handle_forbidden(error):
+    return _render_error_response(403, 'Access Restricted / Room Unavailable', error)
+
+
+@app.errorhandler(404)
+def handle_not_found(error):
+    return _render_error_response(404, 'Arena Page Not Found', error)
+
+
+@app.errorhandler(500)
+def handle_server_error(error):
+    return _render_error_response(500, 'Unexpected Arena Error', error)
+
+
+@app.errorhandler(503)
+def handle_service_unavailable(error):
+    return _render_error_response(503, 'Arena Capacity Reached', error)
+
 # --- SOCKET.IO EVENT HANDLERS WITH STRICT AUTHENTICATION ---
 
 @socketio.on('player_joined')

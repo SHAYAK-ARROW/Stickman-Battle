@@ -948,8 +948,10 @@ function drawArenaBackdrop() {
 // --- DYNAMIC COMBAT SPARK SYSTEM ---
 const combatSparks = [];
 function spawnCombatSparks(x, y, color, count) {
-    if (combatSparks.length > 80) combatSparks.splice(0, 30); // prevent memory buildup
-    const total = count || 10;
+    const maxCap = IS_MOBILE_PERF ? 34 : 80;
+    if (combatSparks.length > maxCap) combatSparks.splice(0, combatSparks.length - Math.floor(maxCap * 0.5));
+    const rawCount = count || 10;
+    const total = IS_MOBILE_PERF ? Math.max(4, Math.ceil(rawCount * 0.45)) : rawCount;
     for (let i = 0; i < total; i++) {
         const angle = Math.random() * Math.PI * 2;
         const speed = 1.5 + Math.random() * 5.0;
@@ -1010,12 +1012,12 @@ function draw_sword_trails() {
         if (trail.length < 2) return;
 
         // Draw motion blur ribbon arcs between consecutive positions
+        ctx.save();
         for (let i = 0; i < trail.length - 1; i++) {
             const ptA = trail[i];
             const ptB = trail[i + 1];
             const avgAlpha = (ptA.alpha + ptB.alpha) * 0.5;
 
-            ctx.save();
             let strokeColor, fillColor;
             if (ptB.isHeavy) {
                 strokeColor = `rgba(255, 69, 0, ${avgAlpha * 0.95})`;
@@ -1049,9 +1051,8 @@ function draw_sword_trails() {
             ctx.lineCap = "round";
             ctx.strokeStyle = strokeColor;
             ctx.stroke();
-
-            ctx.restore();
         }
+        ctx.restore();
     });
 }
 
@@ -1673,7 +1674,8 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
                     isSwing: isSwing,
                     color: color
                 });
-                if (swordTrails[playerKey].length > 8) {
+                const maxTrailLen = IS_MOBILE_PERF ? 4 : 8;
+                if (swordTrails[playerKey].length > maxTrailLen) {
                     swordTrails[playerKey].shift();
                 }
             }
@@ -2456,26 +2458,30 @@ function run(customSnippet) {
         return;
     }
 
-    // 1-Click Chip Combo Queuing: if button is busy, buffer the snippet!
-    if (customSnippet && runBtn && (runBtn.disabled || runBtn.innerText === "Running...")) {
+    // 1-Click Chip Combo Queuing: buffer cleanly when server run is active or within 370ms server cooldown
+    const now = Date.now();
+    const serverCooldownElapsed = window._lastSocketRunSentAt ? (now - window._lastSocketRunSentAt) : 9999;
+    const isBusyForQuick = (runBtn && (runBtn.disabled || runBtn.innerText === "Running...")) || (serverCooldownElapsed < 370);
+    if (customSnippet && isBusyForQuick) {
         window._snippetQueue = window._snippetQueue || [];
-        if (window._snippetQueue.length < 5) {
+        if (window._snippetQueue.length < 2) {
             window._snippetQueue.push(customSnippet);
             logCombatTelemetry('code', '[QUEUED]', `Combo queued: ${customSnippet} (#${window._snippetQueue.length})`);
-            if (typeof showToast === 'function') {
-                showToast({
-                    title: "⚡ Combo Queued",
-                    message: `Queued: ${customSnippet} (#${window._snippetQueue.length})`,
-                    type: "info",
-                    duration: 1000
-                });
-            }
         }
+        clearTimeout(window._quickQueueDrainTimer);
+        const waitMs = Math.max(120, 380 - serverCooldownElapsed);
+        window._quickQueueDrainTimer = setTimeout(() => {
+            if (window._snippetQueue && window._snippetQueue.length > 0 && (!runBtn || !runBtn.disabled)) {
+                const nextSnippet = window._snippetQueue.shift();
+                if (typeof window.executeSnippetDirect === 'function') {
+                    window.executeSnippetDirect(nextSnippet);
+                }
+            }
+        }, waitMs);
         return;
     }
 
     // Prevent multi-click spam within 350ms for manual "Run" clicks
-    const now = Date.now();
     if (!customSnippet && window._lastCodeRunTime && (now - window._lastCodeRunTime < 350)) {
         return;
     }
@@ -2528,6 +2534,7 @@ function run(customSnippet) {
         "player_id": MY_PLAYER_ID,
         "room_id": typeof ROOM_ID !== 'undefined' ? ROOM_ID : 'default'
     };
+    window._lastSocketRunSentAt = Date.now();
     socket.emit("run_code", payload);
     if (window.MatchReview && typeof window.MatchReview.recordCodeRun === 'function') {
         window.MatchReview.recordCodeRun(code, Boolean(customSnippet));

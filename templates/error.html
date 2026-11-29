@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0e0f12">
+    <title>{{ error_code }} · {{ error_title }} · Stickman Battle</title>
+    <link rel="icon" type="image/png" href="/static/favicon.png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" media="print" onload="this.media='all'">
+    <link rel="stylesheet" href="/static/style.css?v={{ asset_v('style.css') }}">
+    <style>
+        .err-shell {
+            min-height: 100vh;
+            min-height: 100dvh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+            background: radial-gradient(circle at top, #181a24 0%, #090a0f 70%);
+            color: #f8fafc;
+        }
+        .err-card {
+            width: min(480px, 100%);
+            background: rgba(18, 20, 28, 0.94);
+            border: 1px solid rgba(244, 63, 94, 0.45);
+            border-radius: 16px;
+            padding: 28px 24px;
+            text-align: center;
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65), 0 0 36px rgba(244, 63, 94, 0.14);
+        }
+        .err-code-pill {
+            display: inline-block;
+            font-family: var(--mono, monospace);
+            font-size: 12px;
+            font-weight: 700;
+            letter-spacing: 1px;
+            color: #fb7185;
+            background: rgba(244, 63, 94, 0.14);
+            border: 1px solid rgba(244, 63, 94, 0.4);
+            border-radius: 999px;
+            padding: 4px 12px;
+            margin-bottom: 12px;
+        }
+        .err-title {
+            margin: 0 0 10px;
+            font-family: 'Space Grotesk', sans-serif;
+            font-size: 24px;
+            font-weight: 700;
+            color: #f8fafc;
+        }
+        .err-desc {
+            margin: 0 0 22px;
+            font-size: 14px;
+            line-height: 1.55;
+            color: #94a3b8;
+        }
+        .err-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            justify-content: center;
+        }
+        .err-actions .button {
+            flex: 1 1 170px;
+            justify-content: center;
+            text-decoration: none;
+        }
+    </style>
+</head>
+<body class="home-page">
+    <main class="err-shell">
+        <section class="err-card" role="alert">
+            <div class="err-code-pill">STATUS {{ error_code }}</div>
+            <h1 class="err-title">{{ error_title }}</h1>
+            <p class="err-desc">{{ error_message }}</p>
+            <div class="err-actions">
+                <a href="/" class="button button-primary">🏠 Return to Lobby</a>
+                <a href="/bot/rusher" class="button button-secondary">⚡ Quick Play Stage 1</a>
+            </div>
+        </section>
+    </main>
+</body>
+</html>

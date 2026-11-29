@@ -555,11 +555,13 @@ function initLobbySparringAnimation() {
 
     function getCanvasCoords(e) {
         const rect = canvas.getBoundingClientRect();
-        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
-        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        const clientX = (e.touches && e.touches[0]) ? e.touches[0].clientX : e.clientX;
+        const clientY = (e.touches && e.touches[0]) ? e.touches[0].clientY : e.clientY;
+        const scaleX = cssWidth / Math.max(1, rect.width);
+        const scaleY = cssHeight / Math.max(1, rect.height);
         return {
-            x: clientX - rect.left,
-            y: clientY - rect.top
+            x: (clientX - rect.left) * scaleX,
+            y: (clientY - rect.top) * scaleY
         };
     }
 
@@ -728,8 +730,10 @@ function initLobbySparringAnimation() {
             releaseDraggedFighter(dragTarget);
         } else if (!isActualDrag && e.changedTouches && e.changedTouches[0]) {
             const rect = canvas.getBoundingClientRect();
-            const tx = e.changedTouches[0].clientX - rect.left;
-            const ty = e.changedTouches[0].clientY - rect.top;
+            const scaleX = cssWidth / Math.max(1, rect.width);
+            const scaleY = cssHeight / Math.max(1, rect.height);
+            const tx = (e.changedTouches[0].clientX - rect.left) * scaleX;
+            const ty = (e.changedTouches[0].clientY - rect.top) * scaleY;
             if (!hitTestFighter(blueFighter, tx, ty) && !hitTestFighter(redFighter, tx, ty)) {
                 triggerManualClash(tx, Math.min(groundY, ty));
             }
@@ -761,9 +765,14 @@ function initLobbySparringAnimation() {
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
-        // Neon Glow
-        ctx.shadowColor = f.color;
-        ctx.shadowBlur = 10;
+        // Neon Glow (skip heavy blur on mobile touch screens to keep 60 FPS)
+        const isMobileLobby = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || (navigator.maxTouchPoints > 0 && window.innerWidth <= 900);
+        if (!isMobileLobby) {
+            ctx.shadowColor = f.color;
+            ctx.shadowBlur = 10;
+        } else {
+            ctx.shadowBlur = 0;
+        }
 
         // Head
         ctx.beginPath();

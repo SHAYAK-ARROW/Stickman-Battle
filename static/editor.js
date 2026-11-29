@@ -1034,32 +1034,24 @@ function runSnippet(snippet) {
     if (codeMirrorInstance) {
         codeMirrorInstance.setValue(snippet);
         codeMirrorInstance.save();
-        const wrapper = codeMirrorInstance.getWrapperElement();
-        if (wrapper) {
-            wrapper.classList.remove("cm-insert-pulse");
-            void wrapper.offsetWidth;
-            wrapper.classList.add("cm-insert-pulse");
-            setTimeout(() => wrapper.classList.remove("cm-insert-pulse"), 800);
+        if (!isTouchDevice()) {
+            const wrapper = codeMirrorInstance.getWrapperElement();
+            if (wrapper) {
+                wrapper.classList.remove("cm-insert-pulse");
+                void wrapper.offsetWidth;
+                wrapper.classList.add("cm-insert-pulse");
+                setTimeout(() => wrapper.classList.remove("cm-insert-pulse"), 800);
+            }
         }
     } else {
         const editor = document.getElementById("ide");
         if (editor) {
             editor.value = snippet;
-            editor.focus();
         }
     }
 
     if (typeof updateLineNumbers === 'function') updateLineNumbers();
     if (typeof updateIndentGuides === 'function') updateIndentGuides();
-
-    if (typeof showToast === 'function') {
-        showToast({
-            title: "⚡ 1-Click Action",
-            message: `Executing: ${snippet}`,
-            type: "success",
-            duration: 1500
-        });
-    }
 
     if (typeof run === 'function') {
         run(snippet);
