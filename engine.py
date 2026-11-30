@@ -270,14 +270,14 @@ class GameEngine:
                             p2.shield.shatter()
                         else:
                             p2.shield.block_timer = 0
-                        p2.heart -= 1
+                        p2.heart = max(0, p2.heart - 1)
                         p2.target_x += 45 * p1.direction
                         p2.speed_x = 5
                         self.combat_events.append({'type': 'shield_break', 'defender': 2, 'attacker': 1, 'damage': 1})
                         logger.info("--- HEAVY ATTACK BROKE SHIELD! 1 DAMAGE! ---")
                     elif p2_shield_len < 25:
                         # Shield is too small (<25px) to block strike
-                        p2.heart -= 1
+                        p2.heart = max(0, p2.heart - 1)
                         p2.target_x += 30 * p1.direction
                         p2.speed_x = 4
                         self.combat_events.append({'type': 'damage_hit', 'target': 2, 'attacker': 1, 'damage': 1, 'is_heavy': False, 'reason': 'shield_too_small'})
@@ -287,7 +287,7 @@ class GameEngine:
                         logger.info("--- PLAYER 2 BLOCKED WITH SHIELD! ---")
                 else:
                     dmg = 2 if is_heavy else 1
-                    p2.heart -= dmg
+                    p2.heart = max(0, p2.heart - dmg)
                     p2.target_x += (50 if is_heavy else 30) * p1.direction
                     p2.speed_x = (5 if is_heavy else 4)
                     self.combat_events.append({'type': 'damage_hit', 'target': 2, 'attacker': 1, 'damage': dmg, 'is_heavy': is_heavy, 'weapon': 'sword'})
@@ -310,13 +310,13 @@ class GameEngine:
                             p1.shield.shatter()
                         else:
                             p1.shield.block_timer = 0
-                        p1.heart -= 1
+                        p1.heart = max(0, p1.heart - 1)
                         p1.target_x += 45 * p2.direction
                         p1.speed_x = 5
                         self.combat_events.append({'type': 'shield_break', 'defender': 1, 'attacker': 2, 'damage': 1})
                         logger.info("--- HEAVY ATTACK BROKE SHIELD! 1 DAMAGE! ---")
                     elif p1_shield_len < 25:
-                        p1.heart -= 1
+                        p1.heart = max(0, p1.heart - 1)
                         p1.target_x += 30 * p2.direction
                         p1.speed_x = 4
                         self.combat_events.append({'type': 'damage_hit', 'target': 1, 'attacker': 2, 'damage': 1, 'is_heavy': False, 'reason': 'shield_too_small'})
@@ -326,7 +326,7 @@ class GameEngine:
                         logger.info("--- PLAYER 1 BLOCKED WITH SHIELD! ---")
                 else:
                     dmg = 2 if is_heavy else 1
-                    p1.heart -= dmg
+                    p1.heart = max(0, p1.heart - dmg)
                     p1.target_x += (50 if is_heavy else 30) * p2.direction
                     p1.speed_x = (5 if is_heavy else 4)
                     self.combat_events.append({'type': 'damage_hit', 'target': 1, 'attacker': 2, 'damage': dmg, 'is_heavy': is_heavy, 'weapon': 'sword'})
@@ -463,7 +463,7 @@ class GameEngine:
                                 self.combat_events.append({'type': 'shield_block', 'defender': enemy_idx, 'projectile': 'throw_sword'})
                                 logger.info("--- THROWN SWORD DEFLECTED BY SHIELD! ---")
                             else:
-                                enemy.heart -= 1
+                                enemy.heart = max(0, enemy.heart - 1)
                                 enemy.target_x += 30 * s['dir']
                                 enemy.speed_x = 4
                                 self.combat_events.append({'type': 'damage_hit', 'target': enemy_idx, 'damage': 1, 'is_heavy': False, 'projectile': 'throw_sword'})
@@ -514,7 +514,7 @@ class GameEngine:
                         else:
                             power = s.get('power', 1)
                             dmg = _spell_damage(power)
-                            enemy.heart -= dmg
+                            enemy.heart = max(0, enemy.heart - dmg)
                             enemy.target_x += (30 + 10 * (power - 1)) * s['dir']
                             enemy.speed_x = 4
                             self.combat_events.append({'type': 'damage_hit', 'target': enemy_idx, 'damage': dmg, 'is_heavy': power >= 5, 'projectile': 'sin_wave'})
@@ -544,7 +544,7 @@ class GameEngine:
                         else:
                             power = s.get('power', 1)
                             dmg = _spell_damage(power)
-                            enemy.heart -= dmg
+                            enemy.heart = max(0, enemy.heart - dmg)
                             enemy.target_x += (35 + 10 * (power - 1)) * s['dir']
                             enemy.speed_x = 4
                             self.combat_events.append({'type': 'damage_hit', 'target': enemy_idx, 'damage': dmg, 'is_heavy': power >= 5, 'projectile': 'cos_wave'})
@@ -573,7 +573,7 @@ class GameEngine:
                                     logger.info("--- TAN_SPIKE BLOCKED BY BARRIER! ---")
                                 else:
                                     dmg = _spell_damage(s.get('power', 1))
-                                    tgt.heart -= dmg
+                                    tgt.heart = max(0, tgt.heart - dmg)
                                     tgt.jump_pixel = -12
                                     self.combat_events.append({'type': 'damage_hit', 'target': tgt_idx, 'damage': dmg, 'is_heavy': True, 'projectile': 'tan_spike'})
                                     logger.info(f"--- TAN_SPIKE PIERCED! Hearts: {tgt.heart} ---")
@@ -604,7 +604,7 @@ class GameEngine:
                         else:
                             power = s.get('power', 1)
                             dmg = _spell_damage(power)
-                            enemy.heart -= dmg
+                            enemy.heart = max(0, enemy.heart - dmg)
                             enemy.target_x += (45 + 10 * (power - 1)) * s['dir']
                             enemy.speed_x = 5
                             self.combat_events.append({'type': 'damage_hit', 'target': enemy_idx, 'damage': dmg, 'is_heavy': power >= 5, 'projectile': 'cot_wall'})

@@ -732,6 +732,8 @@ def handle_tab_state(data):
     room = rooms.get(room_id)
     if not room or not getattr(room, 'is_match_active', False):
         return
+    if room.player1.heart <= 0 or room.player2.heart <= 0:
+        return
 
     hidden = bool(data.get('hidden', False))
     now = time.time()

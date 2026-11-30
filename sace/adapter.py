@@ -30,6 +30,24 @@ def _is_shield_broken(character) -> bool:
     return bool(shield is not None and getattr(shield, "broken_timer", 0) > 0)
 
 
+def _needs_flip(bot_char, player_char, deadband: float = 12.0) -> bool:
+    """Returns True when bot is clearly facing away from the player beyond close overlap deadband."""
+    px = getattr(player_char, "x", None)
+    bx = getattr(bot_char, "x", None)
+    bdir = getattr(bot_char, "direction", 1)
+    if px is None or bx is None:
+        return False
+    return (px > bx + deadband and bdir == -1) or (px < bx - deadband and bdir == 1)
+
+
+def _ensure_facing_player(bot_char, player_char) -> bool:
+    """Queues an immediate 0-energy flip when the bot faces away from the player."""
+    if _needs_flip(bot_char, player_char):
+        execute_action(bot_char, "flip", 0)
+        return True
+    return False
+
+
 def _trigger_shield_block(character) -> bool:
     """Raise shield immediately only if shield is intact and character can pay 10 energy."""
     shield = getattr(character, "shield", None)
@@ -339,8 +357,16 @@ class SaceBattleBot:
         elif detected_player_act is None:
             self.player_last_action = None
 
-        # 1.5 REAL-TIME COMBAT OUTCOME ATTRIBUTION
+        # 1.5 REAL-TIME COMBAT OUTCOME ATTRIBUTION & INSTANT FACING
         self._attribute_live_combat_feedback(room, bot_char, player_char, now)
+        if (
+            _needs_flip(bot_char, player_char)
+            and abs(bot_char.x - getattr(bot_char, "target_x", bot_char.x)) <= 40
+            and (not hasattr(bot_char, "sword") or bot_char.sword.attack_state == 0)
+            and (not hasattr(bot_char, "shield") or bot_char.shield.block_timer == 0)
+            and getattr(bot_char, "cast_timer", 0) == 0
+        ):
+            bot_char.direction = 1 if player_char.x > bot_char.x else -1
 
         # 2. COMBO BREAKER (Disrupts repetitive button-mashing attack loops)
         current_health = bot_char.heart
@@ -360,6 +386,8 @@ class SaceBattleBot:
                 self.consecutive_hits_taken = 0
                 if hasattr(bot_char, "action_queue"):
                     bot_char.action_queue.clear()
+                if _needs_flip(bot_char, player_char):
+                    bot_char.direction = 1 if player_char.x > bot_char.x else -1
                 # Frame-1 immediate parry barrier with shield (respects 10-energy block cost)
                 _trigger_shield_block(bot_char)
                 # Tactical disengage: slide back out of immediate sword reach away from opponent
@@ -411,6 +439,8 @@ class SaceBattleBot:
                     self.last_melee_reflex_time = now
                     if hasattr(bot_char, "action_queue"):
                         bot_char.action_queue.clear()
+                    if _needs_flip(bot_char, player_char):
+                        bot_char.direction = 1 if player_char.x > bot_char.x else -1
                     bot_energy = getattr(bot_char, "energy", 100)
                     shield_broken = _is_shield_broken(bot_char)
                     if getattr(player_char.sword, "is_heavy", False):
@@ -512,6 +542,8 @@ class SaceBattleBot:
                             self.last_evasion_time = now
                             if hasattr(bot_char, "action_queue"):
                                 bot_char.action_queue.clear()
+                            if _needs_flip(bot_char, player_char):
+                                bot_char.direction = 1 if player_char.x > bot_char.x else -1
 
                             bot_energy = getattr(bot_char, "energy", 100)
                             shield_broken = _is_shield_broken(bot_char)
@@ -583,6 +615,7 @@ class SaceBattleBot:
                 bot_energy = getattr(bot_char, "energy", 100)
                 if hasattr(bot_char, "action_queue"):
                     bot_char.action_queue.clear()
+                _ensure_facing_player(bot_char, player_char)
                 
                 # Sprint forward for FREE (run costs 0 energy!)
                 if real_dist > 130:
@@ -604,6 +637,18 @@ class SaceBattleBot:
         if hasattr(bot_char, "action_queue") and len(bot_char.action_queue) > 0:
             if getattr(bot_char, "energy", 100) < 10 and (now - self.last_decision_time > 1.0):
                 bot_char.action_queue.clear()
+
+        # Auto-correct facing on queued actions when idle from swings/blocks/casts
+        if (
+            hasattr(bot_char, "action_queue")
+            and len(bot_char.action_queue) > 0
+            and _needs_flip(bot_char, player_char)
+            and (not hasattr(bot_char, "sword") or bot_char.sword.attack_state == 0)
+            and (not hasattr(bot_char, "shield") or bot_char.shield.block_timer == 0)
+            and getattr(bot_char, "cast_timer", 0) == 0
+            and bot_char.action_queue[0][0] != "flip"
+        ):
+            bot_char.action_queue.insert(0, ("flip",))
 
         # 5. Check if bot is busy executing an ongoing animation
         # Note: Normal 30px knockback displacement does not lock out tactical decisions
@@ -639,7 +684,10 @@ class SaceBattleBot:
             player_camping = (now - getattr(self, "last_player_aggro_time", now)) > 2.2
 
             # Grandmaster Punish Override: exploit disarmed opponent or passive energy-camping!
-            if self.avatar_level == "3" and player_disarmed and real_dist <= 170 and b_energy >= 30:
+            if _needs_flip(bot_char, player_char):
+                execute_action(bot_char, "flip", 0)
+                action_name, param = ("flip", 0)
+            elif self.avatar_level == "3" and player_disarmed and real_dist <= 170 and b_energy >= 30:
                 if real_dist > 85:
                     execute_action(bot_char, "dash", 2)
                 execute_action(bot_char, "heavy_attack" if b_energy >= 45 else "swing", 0)
@@ -670,7 +718,7 @@ class SaceBattleBot:
                     current_frame=getattr(room.engine, "frame_count", None),
                     shield_broken=_is_shield_broken(bot_char),
                 )
-                if self.avatar_level == "3":
+                if self.avatar_level == "3" and action_name != "flip":
                     pred = self.brain.predict_player_next_move(dist_cat)
                     pred_act = pred[0] if pred else None
                     rollout_cands = [
