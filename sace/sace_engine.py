@@ -1903,6 +1903,224 @@ class MasterBotBrain:
 
         return None
 
+    # --------------------------------------------------------------------------
+    # TIER 3 (GRANDMASTER): O(1) ANALYTICAL PHYSICS ROLLOUT + SACE BLEND
+    # --------------------------------------------------------------------------
+    def evaluate_tier3_rollout(
+        self,
+        candidate: Tuple[str, int],
+        *,
+        bot_x: float,
+        player_x: float,
+        bot_energy: float = 100.0,
+        shield_broken: bool = False,
+        player_sword_state: int = 0,
+        player_sword_is_heavy: bool = False,
+        player_cast_timer: int = 0,
+        player_blocking: bool = False,
+        player_crouching: bool = False,
+        player_has_sword: bool = True,
+        active_spells: Optional[List[Dict[str, Any]]] = None,
+        pred_action: Optional[str] = None,
+        context_tag: Optional[str] = None,
+    ) -> float:
+        """
+        Evaluates a candidate (action, param) in O(1) using exact closed-form physics from engine.py:
+        - Incoming melee reach & heavy shield-shatter detection
+        - Spell trajectory & spike impact windows (WAVE_SPEED=3 px/frame)
+        - Arena wall-pin prevention (x in [60, 740]) & center-control bonus
+        - Aggression & energy-conservation discipline
+        - N-Gram mind-read & _reward_table blending
+        """
+        act, param = candidate
+        cost = ACTION_ENERGY_COSTS.get(act, 0)
+        if bot_energy < cost:
+            return -100.0
+        if shield_broken and act == "block":
+            return -100.0
+
+        facing = 1 if player_x >= bot_x else -1
+        real_dist = abs(player_x - bot_x)
+        dist_cat = "CLOSE" if real_dist <= 125.0 else ("MID" if real_dist <= 320.0 else "FAR")
+
+        # Predict bot's next horizontal anchor after executing candidate
+        step_px = max(1, min(6, abs(int(param or 2)))) * 10.0
+        dx_move = 0.0
+        if act in ("dash", "run", "move", "long_jump"):
+            dx_move = facing * (step_px if act != "move" else min(30.0, step_px))
+        elif act == "dodge":
+            dx_move = -facing * step_px
+        next_x = max(60.0, min(740.0, bot_x + dx_move))
+        next_dist = abs(player_x - next_x)
+
+        score = 0.0
+
+        # 1. Wall-pin prevention & center-arena positioning
+        is_cornered = (bot_x <= 130.0 and facing == 1) or (bot_x >= 670.0 and facing == -1)
+        pushed_to_wall = (next_x <= 95.0 and next_x <= bot_x) or (next_x >= 705.0 and next_x >= bot_x)
+        if act == "dodge" and (is_cornered or pushed_to_wall):
+            score -= 5.5  # Prevent self-pinning into corner spike traps
+        if is_cornered and act in ("long_jump", "dash", "run") and abs(next_x - 400.0) < abs(bot_x - 400.0):
+            score += 2.2  # Favor escaping back toward arena center
+        score += (1.0 - abs(next_x - 400.0) / 340.0) * 0.45
+
+        # 2. Active Projectile / Spike Physics Check (engine.py WAVE_SPEED=3)
+        waves_present = False
+        if active_spells:
+            for s in active_spells:
+                owner = s.get("owner")
+                if owner is not None and abs(getattr(owner, "x", bot_x) - bot_x) < 10:
+                    continue
+                stype = s.get("type", "")
+                if stype in ("sin_wave", "cos_wave"):
+                    waves_present = True
+                    sx = s.get("x", 0.0)
+                    sdir = s.get("dir", 0)
+                    incoming = (sdir == 1 and sx < next_x) or (sdir == -1 and sx > next_x)
+                    if incoming:
+                        t_hit = (next_x - sx) / (3.0 * sdir) if sdir else 999.0
+                        if 0.0 <= t_hit <= 22.0:
+                            opposing = "cos_wave" if stype == "sin_wave" else "sin_wave"
+                            if act == opposing and t_hit >= 6.0 and bot_energy >= 50:
+                                score += 4.2  # Trig Fusion triggers hazard + shockwave
+                            elif act == "sec_barrier" and bot_energy >= 50:
+                                score += 2.6
+                            elif act == "block" and not shield_broken:
+                                score += 2.4
+                            elif act == "crouch":
+                                score += 1.6
+                            elif act in ("jump", "long_jump"):
+                                score -= 50.0  # Never jump into sinusoidal waves
+                            else:
+                                score -= 5.5   # Unprotected attack/dash eats full wave damage
+                elif stype == "tan_spike":
+                    waves_present = True
+                    spike_x = s.get("target_x", s.get("x", bot_x))
+                    st = s.get("t", 0)
+                    if 5 <= st <= 50 and abs(next_x - spike_x) <= 48.0:
+                        if act in ("block", "sec_barrier") and not (act == "block" and shield_broken):
+                            score += 2.2
+                        else:
+                            score -= 6.0
+                    elif 5 <= st <= 50 and abs(bot_x - spike_x) <= 50.0 and abs(next_x - spike_x) > 52.0:
+                        score += 3.2  # Successfully stepped out of spike pillar
+                elif stype == "throw_sword":
+                    sx = s.get("x", 0.0)
+                    sdir = s.get("dir", 0)
+                    incoming = (sdir == 1 and sx < next_x) or (sdir == -1 and sx > next_x)
+                    if incoming and abs(next_x - sx) <= 115.0:
+                        if act == "block" and not shield_broken:
+                            score += 2.5
+                        elif act == "crouch":
+                            score += 1.6
+                        else:
+                            score -= 3.5
+
+        if waves_present and act in ("jump", "long_jump"):
+            return -50.0
+
+        # 3. Melee Frame-Window Check (reach = sword 50 + body 60 = 110px)
+        enemy_swinging = player_sword_state in (1, 2)
+        if enemy_swinging and next_dist <= 112.0:
+            if player_sword_is_heavy:
+                if act == "block":
+                    score -= 9.0  # Shatters shield (-1 dmg + 150f lock!)
+                elif act == "crouch":
+                    score += 2.8  # Ducks cleanly under heavy blade
+                elif act == "swing" and player_sword_state == 1 and next_dist <= 95.0:
+                    score += 1.2  # Fast 2f jab can clash/interrupt 10f heavy windup
+                else:
+                    score -= 4.5  # Eating 2-dmg heavy cleave
+            else:
+                if act == "block":
+                    score += 2.4
+                elif act == "crouch":
+                    score += 2.2
+                elif act == "swing":
+                    score += 1.4  # Sword clash neutralizes strike
+                elif act in ("heavy_attack", "sin_wave", "cos_wave", "tan_spike"):
+                    score -= 4.5  # Slow windup gets stuffed by active slash
+        elif enemy_swinging and act == "dodge" and real_dist <= 112.0 and next_dist > 115.0 and not is_cornered:
+            score += 3.4  # Outspaced blade completely
+
+        # 4. Expected Offense & Punish Opportunities (prevents defensive paralysis)
+        if next_dist <= 110.0:
+            if player_blocking and act == "heavy_attack":
+                score += 4.8  # Breaks enemy guard for 150 frames
+            elif (player_crouching or player_cast_timer > 0 or not player_has_sword) and act in ("heavy_attack", "swing"):
+                score += 4.2  # Free punish on vulnerable opponent
+            elif not enemy_swinging and not waves_present:
+                if act == "swing":
+                    score += 2.0
+                elif act == "heavy_attack" and bot_energy >= 60:
+                    score += 1.4
+                elif act == "tan_spike" and bot_energy >= 65:
+                    score += 1.0
+        elif real_dist > 140.0 and not waves_present:
+            # Close distance cleanly with 0-cost sprint at FAR to preserve energy
+            if act == "run":
+                score += 1.8 if real_dist > 250.0 else 1.4
+            elif act == "dash" and real_dist <= 220.0 and bot_energy >= 55:
+                score += 1.2
+
+        # 5. SACE Mind-Read Prediction (when enemy hasn't started an attack yet)
+        if not enemy_swinging and pred_action and real_dist <= 135.0:
+            if pred_action == "heavy_attack":
+                if act == "dodge" and not is_cornered:
+                    score += 1.6
+                elif act == "swing":
+                    score += 1.3
+                elif act == "block":
+                    score -= 2.0
+            elif pred_action in ("swing", "attack"):
+                if act == "block":
+                    score += 1.4
+                elif act == "swing":
+                    score += 1.0
+            elif pred_action == "block" and act == "heavy_attack":
+                score += 2.2
+
+        # 6. Energy Discipline + 30% SACE Reward Table Blend
+        if real_dist > 250.0 and cost >= 10:
+            score -= 0.04 * cost
+        else:
+            score -= 0.012 * cost
+
+        tok = encode_action(act, param)
+        r_dist = self._reward_table.get(dist_cat, {}).get(tok, 0)
+        r_ctx = self._reward_table.get(context_tag, {}).get(tok, 0) if context_tag else 0
+        learned_bonus = max(-1.5, min(2.0, (r_dist + r_ctx) * 0.12))
+        score += 0.30 * learned_bonus
+
+        return score
+
+    def choose_tier3_rollout_action(
+        self,
+        candidates: List[Tuple[str, int]],
+        **sim_kwargs: Any,
+    ) -> Tuple[str, int]:
+        """Evaluates all candidate moves via evaluate_tier3_rollout and picks the optimal safe-aggressive choice."""
+        best_act = candidates[0] if candidates else ("crouch", 0)
+        best_score = -1e9
+        tied: List[Tuple[str, int]] = []
+        seen = set()
+
+        for cand in candidates:
+            if cand in seen:
+                continue
+            seen.add(cand)
+            s = self.evaluate_tier3_rollout(cand, **sim_kwargs)
+            if s > best_score + 0.15:
+                best_score = s
+                best_act = cand
+                tied = [cand]
+            elif abs(s - best_score) <= 0.15:
+                tied.append(cand)
+
+        if len(tied) > 1:
+            return random.choice(tied)
+        return best_act
+
     def record_player_action(self, action_name: str, param: int = 0,
                              frame: Optional[int] = None, dist: Optional[float] = None) -> str:
         """Pushes an executed player action token into sliding history and registers physics-based threat tracking."""

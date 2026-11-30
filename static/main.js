@@ -177,7 +177,7 @@ function play_bot(difficulty) {
         return;
     }
     if (difficulty === 'master' || difficulty === 'sace') {
-        const level = window.saceAvatarLevel || localStorage.getItem('stickman_sace_avatar_level') || '3';
+        const level = window.saceAvatarLevel || localStorage.getItem('stickman_sace_avatar_level') || '1';
         window.location.href = "/bot/master?level=" + encodeURIComponent(level);
         return;
     }
@@ -253,7 +253,8 @@ function updateArcadeLadderUI() {
 }
 
 function setSaceAvatarLevel(level) {
-    const lvl = parseInt(level, 10) || 3;
+    const parsed = parseInt(level, 10);
+    const lvl = (parsed >= 1 && parsed <= 3) ? parsed : 1;
     window.saceAvatarLevel = lvl;
     try {
         localStorage.setItem('stickman_sace_avatar_level', lvl.toString());
@@ -311,18 +312,19 @@ function setSaceAvatarLevel(level) {
         if (subHeaderEl) subHeaderEl.innerText = "Tactical Duelist · Punishes Whiffs";
     } else {
         if (titleEl) titleEl.innerText = "SACE Master Bot (Tier 3)";
-        if (badgeEl) badgeEl.innerText = "Grandmaster";
-        if (descEl) descEl.innerText = "Learns your combat habits live · Parries attack loops · Phase 2 Enrage!";
-        if (subHeaderEl) subHeaderEl.innerText = "Adaptive Brain · Studies Your Code";
+        if (badgeEl) badgeEl.innerText = "Grandmaster · Stockfish";
+        if (descEl) descEl.innerText = "O(1) Physics Lookahead · Unforgiving counters · Learns your patterns live!";
+        if (subHeaderEl) subHeaderEl.innerText = "Nightmare AI · Lookahead + Adaptive Brain";
     }
 }
 window.setSaceAvatarLevel = setSaceAvatarLevel;
 
 function initSaceAvatarSelection() {
-    let savedLevel = 3;
+    let savedLevel = 1;
     try {
         const val = localStorage.getItem('stickman_sace_avatar_level');
-        if (val) savedLevel = parseInt(val, 10) || 3;
+        const parsed = val ? parseInt(val, 10) : 1;
+        if (parsed >= 1 && parsed <= 3) savedLevel = parsed;
     } catch(e) {}
     setSaceAvatarLevel(savedLevel);
 }

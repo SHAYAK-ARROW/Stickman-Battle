@@ -140,6 +140,7 @@ class SaceBattleBot:
         self.player_last_action = None
         self.last_tracked_action_id = None
         self.last_combat_action = None
+        self.player_attack_start_at = 0.0
 
         self.banter_phrases = [
             "Analyzing your Python loops... 🧠",
@@ -169,6 +170,7 @@ class SaceBattleBot:
         self.last_player_aggro_time = time.time() + 1.0
         self.is_enraged = False
         self.last_combat_action = None
+        self.player_attack_start_at = 0.0
         if self.avatar_level == "1":
             self.interval_range = (1.80, 2.50)
         elif self.avatar_level == "2":
@@ -183,6 +185,33 @@ class SaceBattleBot:
     ) -> None:
         """Tracks recent bot action so live combat outcomes attribute mid-match rewards."""
         self.last_combat_action = (dist_cat, action_name, param, context_tag, time.time())
+
+    def _tier3_rollout_kwargs(
+        self,
+        bot_char,
+        player_char,
+        active_spells,
+        pred_action: Optional[str] = None,
+        context_tag: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Collects strictly observable arena physics state for Tier 3 O(1) rollout."""
+        p_sword = getattr(player_char, "sword", None)
+        p_shield = getattr(player_char, "shield", None)
+        return {
+            "bot_x": float(getattr(bot_char, "x", 600.0)),
+            "player_x": float(getattr(player_char, "x", 200.0)),
+            "bot_energy": float(getattr(bot_char, "energy", 100.0)),
+            "shield_broken": _is_shield_broken(bot_char),
+            "player_sword_state": int(getattr(p_sword, "attack_state", 0)) if p_sword else 0,
+            "player_sword_is_heavy": bool(getattr(p_sword, "is_heavy", False)) if p_sword else False,
+            "player_cast_timer": int(getattr(player_char, "cast_timer", 0)),
+            "player_blocking": bool(p_shield and getattr(p_shield, "block_timer", 0) > 0),
+            "player_crouching": getattr(player_char, "crouch_timer", 0) > 0,
+            "player_has_sword": bool(getattr(player_char, "has_sword", True)),
+            "active_spells": active_spells,
+            "pred_action": pred_action,
+            "context_tag": context_tag,
+        }
 
     def _attribute_live_combat_feedback(self, room, bot_char, player_char, now: float) -> None:
         """Feeds real-time exchange results (hits, blocks, breaks, evades, fusions) into brain._reward_table."""
@@ -349,17 +378,31 @@ class SaceBattleBot:
             self.consecutive_hits_taken = 0
 
         # 3. EMERGENCY TACTICAL REFLEX (Shuts down mindless attack spam!)
-        # Diverse attacks see human-fair reflex (60-72%), while repetitive attack spam triggers 98% anti-spam lockdown
+        active_spells = getattr(room.engine, "spells", [])
         recent_hist = self.brain.action_history[-2:]
         is_spam_loop = (len(recent_hist) == 2 and recent_hist[0] == recent_hist[1])
-        base_reflex = 0.72 if getattr(self, "is_enraged", False) else (0.60 if self.avatar_level == "3" else (0.50 if self.avatar_level == "2" else 0.15))
-        reflex_rate = 0.98 if (is_spam_loop and self.avatar_level == "3") else (0.85 if (is_spam_loop and self.avatar_level == "2") else base_reflex)
+        base_reflex = 0.96 if self.avatar_level == "3" else (0.50 if self.avatar_level == "2" else 0.15)
+        reflex_rate = 0.99 if (is_spam_loop and self.avatar_level == "3") else (0.85 if (is_spam_loop and self.avatar_level == "2") else base_reflex)
+        reflex_cd = 0.14 if self.avatar_level == "3" else 0.35
         is_player_attacking_near = (
             real_dist < 110
             and hasattr(player_char, "sword")
             and player_char.sword.attack_state != 0
         )
-        if is_player_attacking_near and (now - self.last_melee_reflex_time > 0.35):
+        if is_player_attacking_near:
+            if self.player_attack_start_at == 0.0:
+                self.player_attack_start_at = now
+        else:
+            self.player_attack_start_at = 0.0
+
+        # Tier 3 fair 50ms (~3-frame) windup floor on live attack_state==1 to avoid psychic ping-illusion
+        windup_ready = (
+            self.avatar_level != "3"
+            or getattr(player_char.sword, "attack_state", 0) != 1
+            or (now - self.player_attack_start_at) >= 0.05
+        ) if is_player_attacking_near else False
+
+        if is_player_attacking_near and windup_ready and (now - self.last_melee_reflex_time > reflex_cd):
             bot_sword_busy = hasattr(bot_char, "sword") and bot_char.sword.attack_state != 0
             bot_shield_active = hasattr(bot_char, "shield") and bot_char.shield.block_timer > 0
             bot_crouching = getattr(bot_char, "crouch_timer", 0) > 0
@@ -371,7 +414,7 @@ class SaceBattleBot:
                     bot_energy = getattr(bot_char, "energy", 100)
                     shield_broken = _is_shield_broken(bot_char)
                     if getattr(player_char.sword, "is_heavy", False):
-                        # Close-quarters heavy perception: avoid shield shatter; learn between dodge / swing / crouch
+                        # Close-quarters heavy perception: avoid shield shatter; Tier 3 uses O(1) rollout
                         heavy_cands = []
                         if real_dist >= 65 and bot_energy >= 10:
                             heavy_cands.append((("dodge", 2), 0.90))
@@ -380,9 +423,17 @@ class SaceBattleBot:
                         if not shield_broken and bot_energy >= 10:
                             heavy_cands.append((("block", 0), 0.15))
                         heavy_cands.append((("crouch", 0), 0.25))
-                        resp_act, resp_param = self.brain.choose_learned_response(
-                            "MELEE_DEF", heavy_cands, self_energy=bot_energy, secondary_key=dist_cat, shield_broken=shield_broken
-                        )
+                        if self.avatar_level == "3":
+                            if not active_spells and (bot_char.x <= 130 or bot_char.x >= 670):
+                                heavy_cands.append((("long_jump", 4), 0.50))
+                            resp_act, resp_param = self.brain.choose_tier3_rollout_action(
+                                [a for a, _ in heavy_cands],
+                                **self._tier3_rollout_kwargs(bot_char, player_char, active_spells, context_tag="MELEE_DEF"),
+                            )
+                        else:
+                            resp_act, resp_param = self.brain.choose_learned_response(
+                                "MELEE_DEF", heavy_cands, self_energy=bot_energy, secondary_key=dist_cat, shield_broken=shield_broken
+                            )
                         if resp_act == "block":
                             if not _trigger_shield_block(bot_char):
                                 resp_act, resp_param = ("crouch", 0)
@@ -394,7 +445,7 @@ class SaceBattleBot:
                             execute_action(bot_char, "heavy_attack" if bot_energy >= 70 else "swing", 0)
                         self._record_bot_decision(dist_cat, resp_act, resp_param, "MELEE_DEF")
                     else:
-                        # Light melee perception: choose defense/counter dynamically via learned rewards
+                        # Light melee perception: Tier 3 uses O(1) rollout, Tier 1/2 use learned response
                         melee_cands = [
                             (("block", 0), 0.85),
                             (("swing", 0), 0.70),
@@ -403,9 +454,17 @@ class SaceBattleBot:
                         ]
                         if self.avatar_level == "3" and bot_energy >= 45:
                             melee_cands.append((("heavy_attack", 0), 0.40))
-                        resp_act, resp_param = self.brain.choose_learned_response(
-                            "MELEE_DEF", melee_cands, self_energy=bot_energy, secondary_key=dist_cat, shield_broken=shield_broken
-                        )
+                        if self.avatar_level == "3":
+                            if not active_spells and (bot_char.x <= 130 or bot_char.x >= 670):
+                                melee_cands.append((("long_jump", 4), 0.35))
+                            resp_act, resp_param = self.brain.choose_tier3_rollout_action(
+                                [a for a, _ in melee_cands],
+                                **self._tier3_rollout_kwargs(bot_char, player_char, active_spells, context_tag="MELEE_DEF"),
+                            )
+                        else:
+                            resp_act, resp_param = self.brain.choose_learned_response(
+                                "MELEE_DEF", melee_cands, self_energy=bot_energy, secondary_key=dist_cat, shield_broken=shield_broken
+                            )
                         if resp_act == "block":
                             if _trigger_shield_block(bot_char):
                                 if self.avatar_level == "3" and getattr(bot_char, "energy", 0) >= 25:
@@ -427,7 +486,6 @@ class SaceBattleBot:
                     return
 
         # 3. IN-FLIGHT SPELL REFLEX (Reacts with Shield Deflection, Harmonic Barrier, or Low Duck — NEVER JUMPS!)
-        active_spells = getattr(room.engine, "spells", [])
         current_spell_ids = {id(s) for s in active_spells}
         self.evaded_spell_ids = {sid for sid in self.evaded_spell_ids if sid in current_spell_ids}
 
@@ -562,8 +620,13 @@ class SaceBattleBot:
         if is_busy:
             return
 
-        # 5. Pacing delay: enforces fast, responsive decision making
-        if now - self.last_decision_time < self.decision_interval:
+        # 5. Pacing delay: enforces fast, responsive decision making (Tier 3 tightens in active threat range)
+        eff_interval = (
+            min(self.decision_interval, 0.14)
+            if (self.avatar_level == "3" and (real_dist < 220 or active_spells))
+            else self.decision_interval
+        )
+        if now - self.last_decision_time < eff_interval:
             return
 
         self.last_decision_time = now
@@ -581,7 +644,7 @@ class SaceBattleBot:
                     execute_action(bot_char, "dash", 2)
                 execute_action(bot_char, "heavy_attack" if b_energy >= 45 else "swing", 0)
                 action_name, param = ("heavy_attack", 0)
-            elif self.avatar_level == "3" and player_camping and real_dist > 115:
+            elif self.avatar_level == "3" and player_camping and real_dist > 115 and not active_spells:
                 if real_dist <= 165 and b_energy >= 45:
                     execute_action(bot_char, "dash", 3)
                     execute_action(bot_char, "heavy_attack" if b_energy >= 60 else "swing", 0)
@@ -607,6 +670,31 @@ class SaceBattleBot:
                     current_frame=getattr(room.engine, "frame_count", None),
                     shield_broken=_is_shield_broken(bot_char),
                 )
+                if self.avatar_level == "3":
+                    pred = self.brain.predict_player_next_move(dist_cat)
+                    pred_act = pred[0] if pred else None
+                    rollout_cands = [
+                        (action_name, param),
+                        ("swing", 0),
+                        ("heavy_attack", 0),
+                        ("block", 0),
+                        ("dodge", 2),
+                        ("crouch", 0),
+                        ("dash", 2),
+                        ("run", 3),
+                        ("sec_barrier", 45),
+                        ("tan_spike", 55),
+                        ("cos_wave", 45),
+                        ("sin_wave", 45),
+                    ]
+                    if not active_spells and (bot_char.x <= 130 or bot_char.x >= 670):
+                        rollout_cands.append(("long_jump", 4))
+                    action_name, param = self.brain.choose_tier3_rollout_action(
+                        rollout_cands,
+                        **self._tier3_rollout_kwargs(
+                            bot_char, player_char, active_spells, pred_action=pred_act, context_tag=dist_cat
+                        ),
+                    )
                 if action_name == "block" and _is_shield_broken(bot_char):
                     action_name, param = ("dodge", 2) if b_energy >= 10 else ("crouch", 0)
                 if action_name == "crouch":
