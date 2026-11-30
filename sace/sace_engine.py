@@ -347,6 +347,7 @@ class MasterBotBrain:
         self.max_memory_keys:   int       = 120
         self._internal_tick:    int       = 0
         self._active_threats:   List[Dict[str, Any]] = []
+        self._session_weights:  Dict[str, Dict[str, int]] = {}
 
         # ── Load weights (3-tier priority) ───────────────────────────────────
         self.weights: Dict[str, Dict[str, int]] = self._default_seed_weights()
@@ -1744,16 +1745,110 @@ class MasterBotBrain:
     # --------------------------------------------------------------------------
     # MUSTER BOT — f-Aware Counter Selection
     # --------------------------------------------------------------------------
-    def _select_counter_by_f(self, dist_cat: str, pred_action: str, pred_param: int) -> Optional[Tuple[str, int]]:
-        """
-        Chooses the best counter using three signals:
-          1. Hard counter matrix (BASE_COUNTERS)
-          2. Reward table bonus (which counters have worked before)
-          3. Co-factor f (how predictable the player is)
+    def record_exchange_feedback(
+        self,
+        dist_cat: str,
+        action_name: str,
+        param: int = 0,
+        reward_delta: int = 1,
+        context_tag: Optional[str] = None,
+    ) -> None:
+        """Applies mid-match micro-reward feedback to _reward_table so bot responses adapt live."""
+        if not dist_cat or not action_name or reward_delta == 0:
+            return
+        token = encode_action(action_name, param)
+        for bucket in (dist_cat, context_tag):
+            if not bucket:
+                continue
+            key = str(bucket)[:20]
+            if key not in self._reward_table:
+                self._reward_table[key] = {}
+            cur = self._reward_table[key].get(token, 0)
+            self._reward_table[key][token] = max(-10, min(30, cur + int(reward_delta)))
 
-        FIX #28: Prevents suicidal reward overrides against lethal / spell moves.
+    def choose_learned_response(
+        self,
+        context_key: str,
+        candidates: List[Tuple[Tuple[str, int], float]],
+        self_energy: float = 100.0,
+        secondary_key: Optional[str] = None,
+        shield_broken: bool = False,
+    ) -> Tuple[str, int]:
+        """Selects an affordable, legal response by blending ~30% tactical prior with ~70% learned reward."""
+        if not candidates:
+            return ("crouch", 0)
+
+        affordable: List[Tuple[Tuple[str, int], float]] = []
+        for act, prior in candidates:
+            act_name = act[0]
+            if shield_broken and act_name == "block":
+                continue
+            if self_energy >= ACTION_ENERGY_COSTS.get(act_name, 0):
+                affordable.append((act, float(prior)))
+
+        if not affordable:
+            for act, _ in reversed(candidates):
+                if not (shield_broken and act[0] == "block"):
+                    return act
+            return ("crouch", 0)
+
+        if len(affordable) == 1:
+            return affordable[0][0]
+
+        primary_rt = self._reward_table.get(context_key, {})
+        secondary_rt = self._reward_table.get(secondary_key, {}) if secondary_key else {}
+
+        learned_vals: List[float] = []
+        has_learned_signal = False
+        for act, _ in affordable:
+            tok = encode_action(act[0], act[1])
+            r_prim = primary_rt.get(tok, 0)
+            r_sec = secondary_rt.get(tok, 0)
+            # Family-level lookup if exact param differs (e.g. dodge:2 vs dodge:1)
+            if r_prim == 0 and primary_rt:
+                prefix = f"{ACTION_IDS.get(act[0], 0)}:"
+                same_fam = [v for k, v in primary_rt.items() if k.startswith(prefix)]
+                if same_fam:
+                    r_prim = max(same_fam)
+            combined_r = r_prim + 0.5 * r_sec
+            if combined_r != 0:
+                has_learned_signal = True
+            learned_vals.append(combined_r)
+
+        if not has_learned_signal:
+            max_p = max(p for _, p in affordable)
+            top_tier = [act for act, p in affordable if p >= max_p * 0.90]
+            if top_tier:
+                return random.choice(top_tier)
+            weights = [max(0.05, p) for _, p in affordable]
+            return random.choices([a for a, _ in affordable], weights=weights, k=1)[0]
+
+        scores: List[float] = []
+        for (_, prior), r in zip(affordable, learned_vals):
+            norm_prior = max(0.05, min(1.0, prior))
+            norm_learn = max(0.02, min(1.0, (r + 12.0) / 32.0))
+            if r <= -4:
+                norm_learn *= 0.25
+            blended = 0.30 * norm_prior + 0.70 * norm_learn
+            scores.append(blended ** 3)
+
+        return random.choices([a for a, _ in affordable], weights=scores, k=1)[0]
+
+    def _select_counter_by_f(
+        self,
+        dist_cat: str,
+        pred_action: str,
+        pred_param: int,
+        shield_broken: bool = False,
+        self_energy: float = 100.0,
+    ) -> Optional[Tuple[str, int]]:
+        """
+        Chooses counter using perception priors (BASE_COUNTERS) + learned reward feedback.
+        If shield is broken or hard_counter keeps failing negatively, pivots to better-rewarded moves.
         """
         hard_counter = BASE_COUNTERS.get((dist_cat, pred_action))
+        if hard_counter and shield_broken and hard_counter[0] == "block":
+            hard_counter = ("dodge", 2) if self_energy >= 10 else ("crouch", 0)
 
         # Reward table: collect candidates from this distance
         reward_candidates = self._reward_table.get(dist_cat, {})
@@ -1767,27 +1862,44 @@ class MasterBotBrain:
         DANGEROUS_MOVES = {"heavy_attack", "sin_wave", "cos_wave", "tan_spike", "sec_barrier"}
 
         if hard_counter:
-            # If incoming attack is lethal/unblockable, NEVER gamble with reward table!
-            if pred_action in DANGEROUS_MOVES:
+            hard_tok = encode_action(hard_counter[0], hard_counter[1])
+            hard_reward = reward_candidates.get(hard_tok, 0)
+            best_reward = reward_candidates.get(best_rewarded_token, 0) if best_rewarded_token else 0
+
+            # If hard counter is repeatedly failing (negative reward), pivot to winning learned alternative
+            if hard_reward <= -2 and best_rewarded_token and best_reward > hard_reward + 1:
+                cand_act = decode_action(best_rewarded_token)
+                if not (shield_broken and cand_act[0] == "block"):
+                    return cand_act
+
+            # Respect dangerous move safety unless the hard counter itself is failing negatively
+            if pred_action in DANGEROUS_MOVES and hard_reward > -2:
                 return hard_counter
 
             if f <= 1.5:
-                # STATIC player → punish with hard counter
+                if best_rewarded_token and best_reward >= max(3, hard_reward + 2) and random.random() < 0.70:
+                    cand_act = decode_action(best_rewarded_token)
+                    if not (shield_broken and cand_act[0] == "block"):
+                        return cand_act
                 return hard_counter
             elif f <= 4.0:
-                # NORMAL player → 90% hard counter, 10% reward-winner only if positive
-                if best_rewarded_token and reward_candidates.get(best_rewarded_token, 0) > 2 and random.random() < 0.10:
-                    return decode_action(best_rewarded_token)
+                if best_rewarded_token and best_reward > max(1, hard_reward) and random.random() < 0.55:
+                    cand_act = decode_action(best_rewarded_token)
+                    if not (shield_broken and cand_act[0] == "block"):
+                        return cand_act
                 return hard_counter
             else:
-                # ADAPTIVE/CREATIVE → 75% hard counter, 25% reward-winner only if positive
-                if best_rewarded_token and reward_candidates.get(best_rewarded_token, 0) > 2 and random.random() < 0.25:
-                    return decode_action(best_rewarded_token)
+                if best_rewarded_token and best_reward > max(0, hard_reward) and random.random() < 0.70:
+                    cand_act = decode_action(best_rewarded_token)
+                    if not (shield_broken and cand_act[0] == "block"):
+                        return cand_act
                 return hard_counter
 
         # If no hard counter exists, use positive reward candidate if available
         if best_rewarded_token and reward_candidates.get(best_rewarded_token, 0) > 0:
-            return decode_action(best_rewarded_token)
+            cand_act = decode_action(best_rewarded_token)
+            if not (shield_broken and cand_act[0] == "block"):
+                return cand_act
 
         return None
 
@@ -1838,56 +1950,74 @@ class MasterBotBrain:
         Queries memory using Katz's Backoff strategy:
         5-Gram -> 4-Gram -> 3-Gram -> 2-Gram -> 1-Gram -> Distance Prior.
 
-        FIX #4: Applies a confidence threshold — only trusts a prediction if
-        the top candidate has weight >= MIN_CONFIDENCE (seen at least 3 times).
-        Returns decoded action tuple (action_name, param), or None if unseen/uncertain.
+        Blends 30% persistent/seed weights with 70% live session observations when live
+        observations exist, and randomly breaks equal top-weight ties to avoid flat bias.
         """
         MIN_CONFIDENCE = 3  # Must be observed at least 3 times to be trusted
 
-        def _best_from(candidates: Dict[str, int]) -> Optional[Tuple[str, int]]:
+        def _pick_token(candidates: Dict[str, int], session_key: Optional[str] = None,
+                        min_confidence: int = 0) -> Optional[Tuple[str, int]]:
+            if not candidates and not (session_key and self._session_weights.get(session_key)):
+                return None
+            sess = self._session_weights.get(session_key, {}) if session_key else {}
+            if sess and max(sess.values()) >= 2:
+                # Live in-match observations (70%) quickly outweigh stale seed priors (30%)
+                all_toks = set(candidates.keys()) | set(sess.keys())
+                scored = {
+                    tok: 0.30 * candidates.get(tok, 0) + 0.70 * (sess.get(tok, 0) * 3.0)
+                    for tok in all_toks
+                }
+                max_s = max(scored.values())
+                top_tokens = [tok for tok, s in scored.items() if abs(s - max_s) < 1e-6]
+                return decode_action(random.choice(top_tokens))
+
             if not candidates:
                 return None
-            best_token = max(candidates, key=candidates.get)
-            if candidates[best_token] < MIN_CONFIDENCE:
-                return None   # Not enough evidence yet
-            return decode_action(best_token)
+            max_w = max(candidates.values())
+            if max_w < min_confidence:
+                return None
+            top_tokens = [tok for tok, w in candidates.items() if w == max_w]
+            return decode_action(random.choice(top_tokens))
 
         if not self.action_history:
-            # Cold-start fallback to Distance prior (seed weights are trusted)
-            if dist_cat in self.weights and self.weights[dist_cat]:
-                return decode_action(max(self.weights[dist_cat], key=self.weights[dist_cat].get))
-            return None
+            # Cold-start fallback to Distance prior (seed weights, ties broken stochastically)
+            return _pick_token(self.weights.get(dist_cat, {}), session_key=dist_cat, min_confidence=0)
 
         # Backoff from highest N-gram down to 1-gram (scaled by difficulty depth)
         max_n = min(max(1, int(round(1 + 4 * self.difficulty))), len(self.action_history))
         for n in range(max_n, 0, -1):
             pattern_key = "->".join(self.action_history[-n:]) + f"@{dist_cat}"
-            if pattern_key in self.weights:
-                result = _best_from(self.weights[pattern_key])
+            if pattern_key in self.weights or pattern_key in self._session_weights:
+                result = _pick_token(
+                    self.weights.get(pattern_key, {}),
+                    session_key=pattern_key,
+                    min_confidence=MIN_CONFIDENCE,
+                )
                 if result is not None:
                     return result
 
-        # Fallback to general distance habit (seed weights: always trusted)
-        if dist_cat in self.weights and self.weights[dist_cat]:
-            return decode_action(max(self.weights[dist_cat], key=self.weights[dist_cat].get))
-
-        return None
+        # Fallback to general distance habit (blends live session with seed priors)
+        return _pick_token(self.weights.get(dist_cat, {}), session_key=dist_cat, min_confidence=0)
 
     # --------------------------------------------------------------------------
     # HEALTH & ENERGY-AWARE HEURISTIC INVENTION (NO BLIND EXPERIMENTS / LOW STAMINA STALLS)
     # --------------------------------------------------------------------------
     def invent_smart_move(self, dist_cat: str, self_hp: float, enemy_hp: float,
-                          self_energy: float = 100.0, enemy_energy: float = 100.0) -> Tuple[str, int]:
+                          self_energy: float = 100.0, enemy_energy: float = 100.0,
+                          shield_broken: bool = False) -> Tuple[str, int]:
         """
         Synthesizes an intelligent counter-move when N-Gram memory is novel/unseen.
-        Constrained by Quad-Factor Situational State (Self HP, Enemy HP, Distance, Energy).
+        Constrained by Quad-Factor Situational State (Self HP, Enemy HP, Distance, Energy)
+        and consults learned rewards during neutral exchanges.
         """
         self_stance, enemy_stance = get_health_stance(self_hp, enemy_hp)
 
         # 1. Survival Stance: Bot is in critical health -> disciplined defense CLOSE, aggressive pressure MID/FAR
         if self_stance == "CRITICAL":
             if dist_cat == "CLOSE":
-                return ("block", 0) if self_energy >= 10 else ("crouch", 0)
+                if not shield_broken and self_energy >= 10:
+                    return ("block", 0)
+                return ("dodge", 2) if (shield_broken and self_energy >= 10) else ("crouch", 0)
             elif dist_cat == "MID":
                 if self_energy >= 45 and random.random() < 0.55:
                     return random.choice([("tan_spike", 55), ("sin_wave", 55)])
@@ -1916,8 +2046,10 @@ class MasterBotBrain:
                     return ("heavy_attack", 0)    # Punish stationary exhausted foe
                 elif self_energy >= 5:
                     return ("swing", 0)
+                elif not shield_broken and self_energy >= 10:
+                    return ("block", 0)
                 else:
-                    return ("block", 0) if self_energy >= 10 else ("crouch", 0)
+                    return ("crouch", 0)
             elif dist_cat == "MID":
                 if self_energy >= 10:
                     return ("dash", 3)
@@ -1936,7 +2068,7 @@ class MasterBotBrain:
         # 4. Low Self-Energy Preservation: conserve stamina, step back to recover instead of crouch-looping!
         if self_energy < 15:
             if dist_cat == "CLOSE":
-                if self_energy >= 10:
+                if not shield_broken and self_energy >= 10:
                     return ("block", 0)
                 elif self_energy >= 5:
                     return ("swing", 0)
@@ -1947,45 +2079,75 @@ class MasterBotBrain:
             else:
                 return ("move", 1)
 
-        # 5. Balanced Tactical Stance (Stable Health & Sufficient Energy)
+        # 5. Balanced Tactical Stance (Stable Health & Sufficient Energy — learned response priority)
         if dist_cat == "CLOSE":
-            candidates = [("swing", 0), ("attack", 0)]
+            scored_cands: List[Tuple[Tuple[str, int], float]] = [
+                (("swing", 0), 0.70),
+                (("attack", 0), 0.60),
+            ]
+            if not shield_broken and self_energy >= 10:
+                scored_cands.append((("block", 0), 0.65))
             if self_energy >= 10:
-                candidates.append(("block", 0))
+                scored_cands.append((("dodge", 2), 0.40))
             if self_energy >= 25:
-                candidates.append(("heavy_attack", 0))
-            return random.choice(candidates)
+                scored_cands.append((("heavy_attack", 0), 0.55))
+            return self.choose_learned_response("CLOSE", scored_cands, self_energy=self_energy, shield_broken=shield_broken)
         elif dist_cat == "MID":
-            candidates = []
+            scored_cands = []
             if self_energy < 40:
-                # Energy conservation: use free sprint and tactical shield
-                candidates.extend([("run", 3), ("move", 2)])
-                if self_energy >= 10:
-                    candidates.append(("block", 0))
+                scored_cands.extend([(("run", 3), 0.75), (("move", 2), 0.55)])
+                if not shield_broken and self_energy >= 10:
+                    scored_cands.append((("block", 0), 0.50))
             else:
-                candidates.extend([("run", 3), ("dash", 2)])
+                scored_cands.extend([(("run", 3), 0.75), (("dash", 2), 0.75)])
                 if self_energy >= 50:
-                    candidates.append(("sin_wave", 45))
+                    scored_cands.append((("sin_wave", 45), 0.65))
                 if self_energy >= 60:
-                    candidates.append(("tan_spike", 45))
-            return random.choice(candidates)
+                    scored_cands.append((("tan_spike", 45), 0.60))
+            return self.choose_learned_response("MID", scored_cands, self_energy=self_energy, shield_broken=shield_broken)
         else:
-            # Long range: sprint aggressively for 0 energy instead of burning energy far away
-            candidates = [("run", 4), ("run", 5), ("move", 3)]
+            scored_cands = [(("run", 4), 0.75), (("run", 5), 0.75), (("move", 3), 0.60)]
             if self_energy >= 65:
-                candidates.append(("dash", 3))
-            return random.choice(candidates)
+                scored_cands.append((("dash", 3), 0.65))
+            return self.choose_learned_response("FAR", scored_cands, self_energy=self_energy, shield_broken=shield_broken)
 
     # --------------------------------------------------------------------------
     # DECISION ARBITRATOR (WITH IMMEDIATE REGENERATION, REFLEX FALLBACK & ENERGY GATING)
     # --------------------------------------------------------------------------
+    def _safe_fallback(self, dist_cat: str, self_energy: float, shield_broken: bool) -> Tuple[str, int]:
+        """Guaranteed affordable non-broken fallback action per distance category."""
+        if dist_cat == "CLOSE":
+            if not shield_broken and self_energy >= 10:
+                return ("block", 0)
+            if shield_broken and self_energy >= 10:
+                return ("dodge", 2)
+            if self_energy >= 5:
+                return ("swing", 0)
+            return ("move", -2) if self_energy < 5 else ("crouch", 0)
+        if dist_cat == "MID":
+            return ("dodge", 1) if self_energy >= 10 else ("move", 1)
+        return ("move", 1)
+
+    def _defend_wave_learned(self, wave_type: str, dist_cat: str, self_energy: float, shield_broken: bool) -> Tuple[str, int]:
+        """Shared learned response picker for incoming sin_wave / cos_wave projectiles."""
+        counter_wave = "cos_wave" if wave_type == "sin_wave" else "sin_wave"
+        cands: List[Tuple[Tuple[str, int], float]] = []
+        if self_energy >= 50:
+            cands.append(((counter_wave, 45), 0.75))
+            cands.append((("sec_barrier", 45), 0.55))
+        if not shield_broken and self_energy >= 10:
+            cands.append((("block", 0), 0.80))
+        cands.append((("crouch", 0), 0.20))
+        return self.choose_learned_response("WAVE_DEF", cands, self_energy=self_energy, secondary_key=dist_cat, shield_broken=shield_broken)
+
     def decide_bot_action(self, real_dist: float, self_hp: float, enemy_hp: float,
                           self_energy: float = 100.0, enemy_energy: float = 100.0,
                           self_x: Optional[float] = None, enemy_x: Optional[float] = None,
                           self_direction: Optional[int] = None,
                           active_spells: Optional[List[Dict[str, Any]]] = None,
                           current_frame: Optional[int] = None,
-                          difficulty: Optional[float] = None) -> Tuple[str, int]:
+                          difficulty: Optional[float] = None,
+                          shield_broken: bool = False) -> Tuple[str, int]:
         """
         Main arbitration loop (enhanced with Orientation Layer 0, Time-Aware Layer 0.5, Dynamic Difficulty, Muster f-aware selection & Energy Budgeting):
         Orientation Reflex → In-Flight Spell Evasion → Perceptual Distance → N-Gram Prediction → f-Aware Counter → Heuristic Invention.
@@ -2038,19 +2200,19 @@ class MasterBotBrain:
                             spell_dir = s.get('dir', 0)
                             is_incoming = (spell_dir == 1 and spell_x < self_x) or (spell_dir == -1 and spell_x > self_x)
                             if is_incoming and abs(spell_x - self_x) <= 140:
-                                if self_energy >= 50 and random.random() < 0.40:
-                                    chosen = ("cos_wave", 45) if stype == "sin_wave" else ("sin_wave", 45)
-                                elif self_energy >= 10:
-                                    chosen = ("block", 0)
-                                else:
-                                    chosen = ("crouch", 0)
+                                chosen = self._defend_wave_learned(stype, dist_cat, self_energy, shield_broken)
                                 break
                         elif stype == 'throw_sword':
                             spell_x = s.get('x', 0)
                             spell_dir = s.get('dir', 0)
                             is_incoming = (spell_dir == 1 and spell_x < self_x) or (spell_dir == -1 and spell_x > self_x)
                             if is_incoming and abs(spell_x - self_x) <= 100:
-                                chosen = ("block", 0) if self_energy >= 10 else ("crouch", 0)
+                                if not shield_broken and self_energy >= 10:
+                                    chosen = ("block", 0)
+                                elif shield_broken and self_energy >= 10:
+                                    chosen = ("dodge", 2)
+                                else:
+                                    chosen = ("crouch", 0)
                                 break
 
             # 2. Physics-based Internal Flight-Time Estimation (when active_spells not passed, but frame-based clock is active)
@@ -2063,14 +2225,14 @@ class MasterBotBrain:
                         if act == "tan_spike":
                             chosen = ("dodge", 2) if self_energy >= 10 else ("crouch", 0)
                         elif act in ("sin_wave", "cos_wave"):
-                            if self_energy >= 50 and random.random() < 0.40:
-                                chosen = ("cos_wave", 45) if act == "sin_wave" else ("sin_wave", 45)
-                            elif self_energy >= 10:
+                            chosen = self._defend_wave_learned(act, dist_cat, self_energy, shield_broken)
+                        elif act == "throw_sword":
+                            if not shield_broken and self_energy >= 10:
                                 chosen = ("block", 0)
+                            elif shield_broken and self_energy >= 10:
+                                chosen = ("dodge", 2)
                             else:
                                 chosen = ("crouch", 0)
-                        elif act == "throw_sword":
-                            chosen = ("block", 0) if self_energy >= 10 else ("crouch", 0)
                         if chosen:
                             break
 
@@ -2082,45 +2244,32 @@ class MasterBotBrain:
                     pred_action, pred_param = prediction
                     # Dynamic counter execution: at lower difficulty, bot may hesitate or miss the optimal counter
                     if random.random() < eff_diff:
-                        chosen = self._select_counter_by_f(dist_cat, pred_action, pred_param)
+                        chosen = self._select_counter_by_f(
+                            dist_cat, pred_action, pred_param,
+                            shield_broken=shield_broken, self_energy=self_energy
+                        )
 
                 if chosen is None:
                     # Fallback: invent contextually-smart move with energy awareness
-                    chosen = self.invent_smart_move(dist_cat, self_hp, enemy_hp, self_energy, enemy_energy)
+                    chosen = self.invent_smart_move(
+                        dist_cat, self_hp, enemy_hp, self_energy, enemy_energy,
+                        shield_broken=shield_broken
+                    )
             except Exception:
                 # Immediate regeneration retry on error (0ms fallback)
                 try:
-                    chosen = self.invent_smart_move(dist_cat, self_hp, enemy_hp, self_energy, enemy_energy)
+                    chosen = self.invent_smart_move(
+                        dist_cat, self_hp, enemy_hp, self_energy, enemy_energy,
+                        shield_broken=shield_broken
+                    )
                 except Exception:
                     chosen = None
 
-        # Layer 2: Emergency Reflex Fallback (Guaranteed Safe Move)
+        # Layer 2 & 3: Emergency Reflex Fallback + Affordability / Broken-Shield Filter
         if chosen is None or not isinstance(chosen, tuple) or len(chosen) != 2:
-            if dist_cat == "CLOSE":
-                chosen = ("block", 0) if self_energy >= 10 else ("crouch", 0)
-            elif dist_cat == "MID":
-                chosen = ("dodge", 1) if self_energy >= 10 else ("move", 1)
-            else:
-                chosen = ("move", 1)
-
-        # Layer 3: Energy Budgeting & Affordability Filter (Zero-Stall Protection)
-        cost = ACTION_ENERGY_COSTS.get(chosen[0], 0)
-        if self_energy < cost:
-            # Downgrade to the most tactical affordable action for current distance
-            if dist_cat == "CLOSE":
-                if self_energy >= 10:
-                    chosen = ("block", 0)
-                elif self_energy >= 5:
-                    chosen = ("swing", 0)
-                else:
-                    chosen = ("move", -2)
-            elif dist_cat == "MID":
-                if self_energy >= 10:
-                    chosen = ("dodge", 1)
-                else:
-                    chosen = ("move", 1)
-            else:
-                chosen = ("move", 1)
+            chosen = self._safe_fallback(dist_cat, self_energy, shield_broken)
+        elif (shield_broken and chosen[0] == "block") or self_energy < ACTION_ENERGY_COSTS.get(chosen[0], 0):
+            chosen = self._safe_fallback(dist_cat, self_energy, shield_broken)
 
         # Record for reward attribution
         self._last_bot_action = chosen
@@ -2133,27 +2282,36 @@ class MasterBotBrain:
     # --------------------------------------------------------------------------
     def update_learning(self, dist_cat: str, actual_action: str, actual_param: int, prior_history: Optional[List[str]] = None):
         """
-        Learns player behavioral habits into N-gram transition keys.
-        CRITICAL FIX: Uses the PRECEDING history (prior_history) as context,
-        mapping: [preceding_moves] @ dist_cat -> actual_action.
+        Learns player behavioral habits into N-gram transition keys and live session buffer.
+        Persistent weights scale up to 25 (matching BotGrant MAX_WEIGHT) so real player habits
+        can override static seed weights (capped at 20), while _session_weights adapts mid-match.
         """
         context = list(prior_history) if prior_history is not None else list(self.action_history[:-1])
         token = encode_action(actual_action, actual_param)
 
-        # 1. Update distance general prior
+        # 1. Update distance general prior (live cap 25 beats static seed cap 20)
         if dist_cat not in self.weights:
             self.weights[dist_cat] = {}
-        self.weights[dist_cat][token] = min(20, self.weights[dist_cat].get(token, 0) + 1)
+        self.weights[dist_cat][token] = min(25, self.weights[dist_cat].get(token, 0) + 1)
 
-        # 2. Update multi-gram transitions (FIX #8: now 1-gram to 5-gram, matching predict)
+        if dist_cat not in self._session_weights:
+            self._session_weights[dist_cat] = {}
+        self._session_weights[dist_cat][token] = min(25, self._session_weights[dist_cat].get(token, 0) + 1)
+
+        # 2. Update multi-gram transitions (1-gram to 5-gram, matching predict)
         if context:
             for n in range(min(5, len(context)), 0, -1):
                 pattern_key = "->".join(context[-n:]) + f"@{dist_cat}"
                 if pattern_key not in self.weights:
                     self.weights[pattern_key] = {}
-                # Increment observation frequency (capped at 20)
                 current_w = self.weights[pattern_key].get(token, 0)
-                self.weights[pattern_key][token] = min(20, current_w + 1)
+                self.weights[pattern_key][token] = min(25, current_w + 1)
+
+                if pattern_key not in self._session_weights:
+                    self._session_weights[pattern_key] = {}
+                self._session_weights[pattern_key][token] = min(
+                    25, self._session_weights[pattern_key].get(token, 0) + 1
+                )
 
         # 3. Maintain bounded memory footprint (Prune if exceeding threshold)
         if len(self.weights) > self.max_memory_keys:

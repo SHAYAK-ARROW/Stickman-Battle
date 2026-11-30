@@ -1189,12 +1189,21 @@ def game_loop():
                                         logger.error(f"Bot tick error in room {room.room_id}: {be}")
                             room.engine.update()
 
-                            # SACE Brain Persistence Sync: dispatch learned memory on match end (KO)
+                            # SACE Brain Persistence Sync: commit match outcome & dispatch learned memory on match end (KO)
                             if getattr(room, 'is_bot_room', False) and getattr(room, 'bot_difficulty', '') in ('master', 'sace'):
                                 if (room.player1.heart <= 0 or room.player2.heart <= 0) and not getattr(room, 'sace_sync_done', False):
                                     room.sace_sync_done = True
-                                    if getattr(room, 'bot', None) and hasattr(room.bot, 'export_grant'):
-                                        updated_weights = room.bot.export_grant()
+                                    bot_obj = getattr(room, 'bot', None)
+                                    if bot_obj and hasattr(bot_obj, 'brain') and hasattr(bot_obj.brain, 'register_match_outcome'):
+                                        if room.player1.heart <= 0 and room.player2.heart > 0:
+                                            outcome = 1
+                                        elif room.player2.heart <= 0 and room.player1.heart > 0:
+                                            outcome = -1
+                                        else:
+                                            outcome = 0
+                                        bot_obj.brain.register_match_outcome(outcome)
+                                    if bot_obj and hasattr(bot_obj, 'export_grant'):
+                                        updated_weights = bot_obj.export_grant()
                                         socketio.emit('sace_brain_updated', {'weights': updated_weights}, to=room.room_id)
                                         logger.info(f"Room [{room.room_id}] -> SACE Master Bot brain exported ({len(updated_weights)} keys) and dispatched to client.")
 
