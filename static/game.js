@@ -1777,7 +1777,8 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
             ctx.restore();
         }
 
-        // --- STYLIZED DEFENSIVE HEATER SHIELD (Dynamic length & active glow) ---
+        // --- STYLIZED DEFENSIVE HEATER SHIELD (Hidden while shattered until recovered) ---
+        if (!player.shield_broken) {
         ctx.save();
         ctx.translate(shield_hand_x, shield_hand_y);
         if (player.shield_angle !== undefined) {
@@ -1838,6 +1839,7 @@ function draw_on_camvas(data, isLocalAnimFrame = false) {
 
         ctx.restore();
         ctx.restore();
+        }
 
         // --- SPEECH BUBBLE WITH PLAYER IDENTITY ---
         if (player.speech && player.speech.trim() !== "") {

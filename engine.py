@@ -162,9 +162,11 @@ class GameEngine:
                         sword.is_heavy = False
                         sword.is_swing = False
 
-            # Shield Block Timer & Queued Attack
+            # Shield Block Timer, Shatter Cooldown & Queued Attack
             if hasattr(player, 'shield'):
                 shield = player.shield
+                if getattr(shield, 'broken_timer', 0) > 0:
+                    shield.broken_timer -= 1
                 if shield.block_timer > 0:
                     shield.block_timer -= 1
                     if shield.block_timer == 0:
@@ -264,7 +266,10 @@ class GameEngine:
                     logger.info("--- PLAYER 2 CROUCHED/DUCKED! Attack missed! ---")
                 elif p2_blocking:
                     if is_heavy:
-                        p2.shield.block_timer = 0  # Heavy attack shatters shield!
+                        if hasattr(p2.shield, 'shatter'):
+                            p2.shield.shatter()
+                        else:
+                            p2.shield.block_timer = 0
                         p2.heart -= 1
                         p2.target_x += 45 * p1.direction
                         p2.speed_x = 5
@@ -301,7 +306,10 @@ class GameEngine:
                     logger.info("--- PLAYER 1 CROUCHED/DUCKED! Attack missed! ---")
                 elif p1_blocking:
                     if is_heavy:
-                        p1.shield.block_timer = 0  # Heavy attack shatters shield!
+                        if hasattr(p1.shield, 'shatter'):
+                            p1.shield.shatter()
+                        else:
+                            p1.shield.block_timer = 0
                         p1.heart -= 1
                         p1.target_x += 45 * p2.direction
                         p1.speed_x = 5

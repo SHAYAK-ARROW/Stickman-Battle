@@ -113,7 +113,7 @@ else:
         return False
     cors_origins = check_cors_origin
 
-socketio = SocketIO(app, async_mode='threading', cors_allowed_origins=cors_origins)
+socketio = SocketIO(app, async_mode='threading', cors_allowed_origins=cors_origins, ping_timeout=60, ping_interval=25)
 
 @app.after_request
 def add_security_and_cors_headers(response):
@@ -219,6 +219,7 @@ class GameRoom:
         if hasattr(self.player1, 'shield'):
             self.player1.shield.shield_angel = 45
             self.player1.shield.block_timer = 0
+            self.player1.shield.broken_timer = 0
         self.player1.speech_text = ""
         self.player1.speech_timer = 0
         self.player1.pending_question = None
@@ -256,6 +257,7 @@ class GameRoom:
         if hasattr(self.player2, 'shield'):
             self.player2.shield.shield_angel = 45
             self.player2.shield.block_timer = 0
+            self.player2.shield.broken_timer = 0
         self.player2.speech_text = ""
         self.player2.speech_timer = 0
         self.player2.pending_question = None
@@ -956,6 +958,15 @@ def handle_emergency_action(data):
         return
 
     target_player = room.player1 if player_id == 1 else room.player2
+    if action == 'shield':
+        shield = getattr(target_player, 'shield', None)
+        if shield is not None and getattr(shield, 'broken_timer', 0) > 0:
+            socketio.emit('emergency_rejected', {
+                'action': action,
+                'reason': 'Shield shattered! Regenerating...'
+            }, to=request.sid)
+            return
+
     cost = 15
     if getattr(target_player, 'energy', 100) < cost:
         socketio.emit('emergency_rejected', {
@@ -1080,6 +1091,7 @@ def _serialize_player_state(player):
         'shield_angle': round(player.shield.shield_angel, 1),
         'shield_length': getattr(player.shield, 'shield_length', 40),
         'is_blocking': player.shield.block_timer > 0,
+        'shield_broken': getattr(player.shield, 'broken_timer', 0) > 0,
         'is_crouching': getattr(player, 'crouch_timer', 0) > 0,
         'has_barrier': getattr(player, 'barrier_timer', 0) > 0,
         'has_dome': getattr(player, 'dome_timer', 0) > 0,

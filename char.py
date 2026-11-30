@@ -2,6 +2,7 @@ import math
 
 MAX_HEALTH = 10
 MAX_ENERGY = 100
+SHIELD_BREAK_COOLDOWN_FRAMES = 150  # ~2.5s shatter lockout after heavy_attack breaks shield
 
 
 def _safe_float(val, default=1.0, min_val=-100.0, max_val=100.0):
@@ -179,6 +180,9 @@ class Body(Character):
             self.action_queue.append(('attack',))
 
     def block(self):
+        if hasattr(self, 'shield') and getattr(self.shield, 'broken_timer', 0) > 0:
+            self.say("Shield broken!")
+            return
         if len(self.action_queue) < 100:
             self.action_queue.append(('block',))
 
@@ -196,6 +200,15 @@ class Body(Character):
             
         action = self.action_queue[0]
         action_type = action[0]
+
+        if action_type == 'block' and hasattr(self, 'shield') and getattr(self.shield, 'broken_timer', 0) > 0:
+            # Skip queued block without charging energy while shield is shattered
+            self.action_queue.pop(0)
+            self.speech_text = "Shield broken!"
+            self.speech_timer = 30
+            if self.action_queue:
+                self.execute_next_action()
+            return
         
         # Energy Cost Evaluation
         if action_type == 'spell':
@@ -402,15 +415,25 @@ class Shield:
         self.shield_lenght = self.shield_length # Compatibility
         self.shield_angel = 45
         self.block_timer = 0
+        self.broken_timer = 0
 
     def set_shield(self, length=40, angle=45):
         self.shield_length = max(20, min(70, int(length)))
         self.shield_lenght = self.shield_length
         self.shield_angel = int(angle)
 
+    def shatter(self, duration=SHIELD_BREAK_COOLDOWN_FRAMES):
+        """Shatter an active shield and lock out blocking until repaired."""
+        self.block_timer = 0
+        self.shield_angel = 45
+        self.broken_timer = max(getattr(self, 'broken_timer', 0), int(duration))
+
     def block(self):
+        if getattr(self, 'broken_timer', 0) > 0:
+            return False
         self.shield_angel = 0
         self.block_timer = 30
+        return True
 
 class Sword:
     def __init__(self, length=50, angle=0):

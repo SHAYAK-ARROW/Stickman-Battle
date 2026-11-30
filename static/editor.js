@@ -1028,11 +1028,42 @@ function insertSnippet(snippet) {
 window.insertSnippet = insertSnippet;
 
 // --- ⚡ 1-Click Action Snippet Runner (Zero-Friction Duel) ---
+const QUICK_MOVE_SNIPPETS = new Set([
+    "run(3)",
+    "dash(3)",
+    "attack()",
+    "heavy_attack()",
+    "block()",
+    "sin_wave()",
+]);
+
+function isDefaultOrQuickMoveCode(codeStr) {
+    const trimmed = (codeStr || "").trim();
+    if (!trimmed) return true;
+    const nonComment = trimmed
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("#"))
+        .join("\n");
+    if (!nonComment) return true;
+    if (QUICK_MOVE_SNIPPETS.has(nonComment)) return true;
+    // Built-in starter script shipped in <textarea id="ide">
+    if (nonComment === "if get_enemy_distance() > 100:\ndash(3)\nelse:\nattack()") return true;
+    return false;
+}
+
 function syncSnippetToEditorLazy(snippet) {
     if (!snippet) return;
     setTimeout(() => {
         if (codeMirrorInstance) {
-            if (codeMirrorInstance.getValue() !== snippet) {
+            const currentVal = codeMirrorInstance.getValue();
+            if (!isDefaultOrQuickMoveCode(currentVal)) {
+                if (typeof logCombatTelemetry === 'function') {
+                    logCombatTelemetry('code', '[QUICK MOVE]', `${snippet} queued · custom script kept safe`);
+                }
+                return;
+            }
+            if (currentVal !== snippet) {
                 codeMirrorInstance.setValue(snippet);
                 codeMirrorInstance.save();
             }
@@ -1047,6 +1078,9 @@ function syncSnippetToEditorLazy(snippet) {
             }
         } else {
             const editor = document.getElementById("ide");
+            if (editor && !isDefaultOrQuickMoveCode(editor.value)) {
+                return;
+            }
             if (editor && editor.value !== snippet) {
                 editor.value = snippet;
             }

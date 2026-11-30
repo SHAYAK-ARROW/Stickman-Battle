@@ -25,20 +25,26 @@ def _spell_power_arg(param: int) -> int:
     return max(1, min(90, param)) if param > 0 else 45
 
 
+def _is_shield_broken(character) -> bool:
+    shield = getattr(character, "shield", None)
+    return bool(shield is not None and getattr(shield, "broken_timer", 0) > 0)
+
+
 def _trigger_shield_block(character) -> bool:
-    """Raise shield immediately only if character can pay the 10-energy block cost."""
+    """Raise shield immediately only if shield is intact and character can pay 10 energy."""
     shield = getattr(character, "shield", None)
     if shield is None:
         character.block()
         return True
+    if getattr(shield, "broken_timer", 0) > 0:
+        return False
     if shield.block_timer > 0:
         return True
     cur_energy = getattr(character, "energy", 100)
     if cur_energy < 10:
         return False
     character.energy = cur_energy - 10
-    shield.block()
-    return True
+    return bool(shield.block())
 
 
 def execute_action(character, action_name: str, param: int = 0):
@@ -370,13 +376,13 @@ class SaceBattleBot:
                                         execute_action(bot_char, "run", 3)
                                     if hasattr(bot_char, "say") and random.random() < 0.35:
                                         bot_char.say("Trig Fusion Counter! ⚡")
-                                elif bot_energy >= 10:
+                                elif bot_energy >= 10 and not _is_shield_broken(bot_char):
                                     execute_action(bot_char, "block", 0)
                                     # Close distance after deflecting wave instead of camping far away
                                     if self.avatar_level == "3" and real_dist > 115:
                                         execute_action(bot_char, "run", 3)
                                 else:
-                                    # Low energy: zero-energy crouch ducks under high sinusoidal arcs
+                                    # Low energy or shattered shield: crouch ducks under high sinusoidal arcs
                                     execute_action(bot_char, "crouch", 0)
                                 self.last_decision_time = now - (self.decision_interval * 0.65) if self.avatar_level == "3" else now
                                 return
@@ -393,7 +399,7 @@ class SaceBattleBot:
                                 return
 
                             elif stype == "throw_sword":
-                                if bot_energy >= 10 and hasattr(bot_char, "shield"):
+                                if bot_energy >= 10 and hasattr(bot_char, "shield") and not _is_shield_broken(bot_char):
                                     execute_action(bot_char, "block", 0)
                                 else:
                                     execute_action(bot_char, "crouch", 0)
@@ -500,6 +506,8 @@ class SaceBattleBot:
                     active_spells=active_spells,
                     current_frame=getattr(room.engine, "frame_count", None)
                 )
+                if action_name == "block" and _is_shield_broken(bot_char):
+                    action_name, param = ("dodge", 2) if b_energy >= 10 else ("crouch", 0)
                 if action_name == "crouch":
                     if now - getattr(self, "last_crouch_time", 0.0) < 2.2:
                         action_name, param = ("run", 2) if self.avatar_level == "3" and real_dist > 90 else ("move", 1)

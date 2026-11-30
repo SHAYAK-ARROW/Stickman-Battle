@@ -226,7 +226,11 @@
                 <span class="guide-headline">30-Second Quick Start Guide</span>
                 <span class="guide-badge">No Coding Required to Play</span>
             </div>
-            <button type="button" class="guide-close-btn" onclick="dismissQuickGuide()" title="Dismiss Quick Guide">✕</button>
+            <button type="button" class="guide-close-btn" onclick="dismissQuickGuide()" title="Dismiss Quick Guide" aria-label="Dismiss Quick Guide">
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                    <path d="M3 3l8 8M11 3l-8 8"/>
+                </svg>
+            </button>
         </div>
         <div class="guide-steps-grid">
             <div class="guide-step-card">

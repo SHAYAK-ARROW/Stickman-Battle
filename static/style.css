@@ -3914,9 +3914,12 @@ li.CodeMirror-hint-active .hint-desc {
     color: #94a3b8;
     font-size: 15px;
     cursor: pointer;
-    padding: 2px 6px;
+    padding: 4px;
     border-radius: 4px;
     line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     transition: color 0.15s, background 0.15s;
 }
 
@@ -3927,7 +3930,7 @@ li.CodeMirror-hint-active .hint-desc {
 
 .guide-steps-grid {
     display: flex;
-    align-items: center;
+    align-items: stretch;
     justify-content: space-between;
     gap: 8px;
 }
@@ -3993,9 +3996,8 @@ li.CodeMirror-hint-active .hint-desc {
     font-size: 11px;
     color: #94a3b8;
     line-height: 1.35;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .step-desc b {
@@ -4006,6 +4008,7 @@ li.CodeMirror-hint-active .hint-desc {
     color: #64748b;
     font-size: 13px;
     flex-shrink: 0;
+    align-self: center;
 }
 
 @media (max-width: 768px) {
