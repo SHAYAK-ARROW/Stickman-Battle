@@ -25,6 +25,22 @@ def _spell_power_arg(param: int) -> int:
     return max(1, min(90, param)) if param > 0 else 45
 
 
+def _trigger_shield_block(character) -> bool:
+    """Raise shield immediately only if character can pay the 10-energy block cost."""
+    shield = getattr(character, "shield", None)
+    if shield is None:
+        character.block()
+        return True
+    if shield.block_timer > 0:
+        return True
+    cur_energy = getattr(character, "energy", 100)
+    if cur_energy < 10:
+        return False
+    character.energy = cur_energy - 10
+    shield.block()
+    return True
+
+
 def execute_action(character, action_name: str, param: int = 0):
     """Executes a parsed combat action on a character entity."""
     clean = str(action_name).lower().strip()
@@ -60,12 +76,7 @@ def execute_action(character, action_name: str, param: int = 0):
     elif clean == "heavy_attack":
         character.heavy_attack()
     elif clean == "block":
-        if hasattr(character, "shield") and character.shield.block_timer > 0:
-            return
-        if hasattr(character, "shield"):
-            character.shield.block()
-        else:
-            character.block()
+        _trigger_shield_block(character)
     elif clean == "flip":
         if hasattr(character, "flip"):
             character.flip()
@@ -186,8 +197,10 @@ class SaceBattleBot:
     def tick(self, room):
         """Called every frame (60 FPS) by the server tick loop."""
         if getattr(room, "is_paused", False):
-            # When paused, keep decision timestamp refreshed so bot doesn't blitz on tick 0 of unpause
-            self.last_decision_time = time.time()
+            # When paused, keep decision and aggro timestamps refreshed so unpause stays fair
+            now_p = time.time()
+            self.last_decision_time = now_p
+            self.last_player_aggro_time = now_p
             return
 
         bot_char = room.player2
@@ -226,7 +239,7 @@ class SaceBattleBot:
             detected_player_act = ("dash", 2)
         # Note: Do NOT peek into player_char.action_queue! Bot perceives only observable physical arena actions.
 
-        # Learn immediately when player executes any new action
+        # Learn immediately when player executes any new action (reset tracker on idle so repeated same-move spam is captured!)
         if detected_player_act and detected_player_act != self.player_last_action:
             prior = list(self.brain.action_history)
             self.brain.record_player_action(detected_player_act[0], detected_player_act[1])
@@ -234,6 +247,8 @@ class SaceBattleBot:
             self.player_last_action = detected_player_act
             if detected_player_act[0] in ("attack", "heavy_attack", "swing", "throw_sword", "sin_wave", "cos_wave", "tan_spike", "dash"):
                 self.last_player_aggro_time = now
+        elif detected_player_act is None:
+            self.player_last_action = None
 
         # 2. COMBO BREAKER (Disrupts repetitive button-mashing attack loops)
         current_health = bot_char.heart
@@ -253,9 +268,8 @@ class SaceBattleBot:
                 self.consecutive_hits_taken = 0
                 if hasattr(bot_char, "action_queue"):
                     bot_char.action_queue.clear()
-                # Frame-1 immediate parry barrier with shield
-                if hasattr(bot_char, "shield"):
-                    bot_char.shield.block()
+                # Frame-1 immediate parry barrier with shield (respects 10-energy block cost)
+                _trigger_shield_block(bot_char)
                 # Tactical disengage: slide back out of immediate sword reach away from opponent
                 disengage_dir = 1 if bot_char.x >= player_char.x else -1
                 bot_char.target_x = max(60, min(740, bot_char.target_x + (45 * disengage_dir)))
@@ -272,15 +286,17 @@ class SaceBattleBot:
             self.consecutive_hits_taken = 0
 
         # 3. EMERGENCY TACTICAL REFLEX (Shuts down mindless attack spam!)
-        # If enemy is swinging sword in close quarters, instantly react with block/parry
-        # Avatar 1 (Apprentice): Only 15% reflex chance — misses most attacks, beginner-friendly
-        reflex_rate = 0.95 if getattr(self, "is_enraged", False) else (0.85 if self.avatar_level == "3" else (0.65 if self.avatar_level == "2" else 0.15))
+        # Diverse attacks see human-fair reflex (60-72%), while repetitive attack spam triggers 98% anti-spam lockdown
+        recent_hist = self.brain.action_history[-2:]
+        is_spam_loop = (len(recent_hist) == 2 and recent_hist[0] == recent_hist[1])
+        base_reflex = 0.72 if getattr(self, "is_enraged", False) else (0.60 if self.avatar_level == "3" else (0.50 if self.avatar_level == "2" else 0.15))
+        reflex_rate = 0.98 if (is_spam_loop and self.avatar_level == "3") else (0.85 if (is_spam_loop and self.avatar_level == "2") else base_reflex)
         is_player_attacking_near = (
             real_dist < 110
             and hasattr(player_char, "sword")
             and player_char.sword.attack_state != 0
         )
-        if is_player_attacking_near and (now - self.last_melee_reflex_time > 0.30):
+        if is_player_attacking_near and (now - self.last_melee_reflex_time > 0.35):
             bot_sword_busy = hasattr(bot_char, "sword") and bot_char.sword.attack_state != 0
             bot_shield_active = hasattr(bot_char, "shield") and bot_char.shield.block_timer > 0
             bot_crouching = getattr(bot_char, "crouch_timer", 0) > 0
@@ -295,24 +311,23 @@ class SaceBattleBot:
                         # Bot rolls backward away from heavy strike (costs 10 energy), then counter-slashes
                         if real_dist >= 65 and bot_energy >= 10:
                             execute_action(bot_char, "dodge", 2)
-                            if self.avatar_level == "3" and bot_energy >= 35:
+                            if self.avatar_level == "3" and bot_energy >= 45:
                                 execute_action(bot_char, "dash", 2)
-                                execute_action(bot_char, "heavy_attack" if bot_energy >= 50 else "swing", 0)
-                        elif hasattr(bot_char, "shield"):
-                            bot_char.shield.block()
-                        else:
-                            execute_action(bot_char, "block", 0)
+                                execute_action(bot_char, "heavy_attack" if bot_energy >= 70 else "swing", 0)
+                        elif not _trigger_shield_block(bot_char):
+                            execute_action(bot_char, "crouch", 0)
                     else:
-                        if hasattr(bot_char, "shield"):
-                            bot_char.shield.block()
-                        else:
-                            execute_action(bot_char, "block", 0)
-                        # Grandmaster & Tactical follow block with immediate riposte
-                        if self.avatar_level == "3" and bot_energy >= 20:
-                            execute_action(bot_char, "heavy_attack" if bot_energy >= 45 else "swing", 0)
-                        elif self.avatar_level == "2" and bot_energy >= 25:
+                        # Raise 10-energy shield when affordable; follow with fast 5-energy swing
+                        if _trigger_shield_block(bot_char):
+                            if self.avatar_level == "3" and getattr(bot_char, "energy", 0) >= 25:
+                                execute_action(bot_char, "heavy_attack" if (bot_char.energy >= 75 and random.random() < 0.30) else "swing", 0)
+                            elif self.avatar_level == "2" and getattr(bot_char, "energy", 0) >= 25:
+                                execute_action(bot_char, "swing", 0)
+                        elif bot_energy >= 5:
                             execute_action(bot_char, "swing", 0)
-                    self.last_decision_time = now - (self.decision_interval * 0.6) if self.avatar_level == "3" else now
+                        else:
+                            execute_action(bot_char, "crouch", 0)
+                    self.last_decision_time = now - (self.decision_interval * 0.45) if self.avatar_level == "3" else now
                     return
 
         # 3. IN-FLIGHT SPELL REFLEX (Reacts with Shield Deflection, Harmonic Barrier, or Low Duck — NEVER JUMPS!)
@@ -495,12 +510,12 @@ class SaceBattleBot:
                     action_name, param = ("run", 3)
                 execute_action(bot_char, action_name, param)
 
-            # --- DEADLY MICRO-COMBOS & BLOCK RIPOSTES ---
+            # --- DEADLY MICRO-COMBOS & BLOCK RIPOSTES (Energy-Disciplined) ---
             if self.avatar_level in ("2", "3") and hasattr(bot_char, "energy"):
                 b_energy = bot_char.energy
-                min_combo_energy = 25 if self.avatar_level == "3" else 40
+                min_combo_energy = 40 if self.avatar_level == "3" else 45
                 if b_energy >= min_combo_energy:
-                    combo_chance = (0.90 if getattr(self, "is_enraged", False) else 0.72) if self.avatar_level == "3" else (0.75 if getattr(self, "is_enraged", False) else 0.50)
+                    combo_chance = (0.88 if getattr(self, "is_enraged", False) else 0.70) if self.avatar_level == "3" else (0.75 if getattr(self, "is_enraged", False) else 0.50)
                     melee_reach = 115 if self.avatar_level == "3" else 85
 
                     if real_dist <= melee_reach and random.random() < combo_chance:
@@ -508,17 +523,17 @@ class SaceBattleBot:
                         if hasattr(player_char, "shield") and player_char.shield.block_timer > 0:
                             if real_dist > 85:
                                 execute_action(bot_char, "dash", 1)
-                            if b_energy >= 25 and action_name != "heavy_attack":
+                            if b_energy >= 30 and action_name != "heavy_attack":
                                 execute_action(bot_char, "heavy_attack", 0)
                         elif action_name in ("block", "dodge"):
-                            # Predator riposte instead of passive shielding
+                            # Fast 5-energy swing riposte by default; reserve heavy for >= 65 energy
                             if real_dist > 85:
                                 execute_action(bot_char, "dash", 1)
-                            execute_action(bot_char, "heavy_attack" if b_energy >= 45 else "swing", 0)
-                        elif action_name == "heavy_attack" and b_energy >= 15:
+                            execute_action(bot_char, "heavy_attack" if b_energy >= 65 else "swing", 0)
+                        elif action_name == "heavy_attack" and b_energy >= 20:
                             execute_action(bot_char, "swing", 0)
-                        elif action_name in ("swing", "attack") and b_energy >= 15:
-                            if self.avatar_level == "3" and b_energy >= 45 and random.random() < 0.55:
+                        elif action_name in ("swing", "attack") and b_energy >= 20:
+                            if self.avatar_level == "3" and b_energy >= 65 and random.random() < 0.40:
                                 execute_action(bot_char, "heavy_attack", 0)
                             else:
                                 execute_action(bot_char, "swing" if action_name == "attack" else "attack", 0)
@@ -526,10 +541,10 @@ class SaceBattleBot:
                     elif real_dist <= 150 and random.random() < combo_chance:
                         # Follow gap-closers straight into a strike
                         if action_name in ("dash", "run") and b_energy >= 20:
-                            if hasattr(player_char, "shield") and player_char.shield.block_timer > 0 and b_energy >= 30:
+                            if hasattr(player_char, "shield") and player_char.shield.block_timer > 0 and b_energy >= 35:
                                 execute_action(bot_char, "heavy_attack", 0)
                             else:
-                                execute_action(bot_char, "attack", 0)
+                                execute_action(bot_char, "swing", 0)
         except Exception as e:
             logger.error(f"SACE decision error: {e}")
 
